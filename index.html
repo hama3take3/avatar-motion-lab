@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Avatar Motion Lab</title>
+  <link rel="stylesheet" href="/src/styles.css" />
+</head>
+<body>
+  <div id="app">
+    <aside id="left" class="panel">
+      <h1>Avatar Motion Lab <small>Phase 1</small></h1>
+
+      <section>
+        <h2>ブリッジ接続 (WebSocket)</h2>
+        <label>URL <input id="ws-url" type="text" spellcheck="false" /></label>
+        <div class="row">
+          <button id="ws-connect">接続</button>
+          <button id="ws-disconnect">切断</button>
+        </div>
+        <div id="ws-state" class="badge">-</div>
+      </section>
+
+      <section>
+        <h2>Axis Studio 受信設定</h2>
+        <label>データソース
+          <select id="cfg-source">
+            <option value="mocapapi">Axis Studio（実機・MocapApi）</option>
+            <option value="simulated">シミュレーション（テストデータ）</option>
+          </select>
+        </label>
+        <label>通信方式
+          <select id="cfg-transport"><option value="udp">UDP</option><option value="tcp">TCP</option></select>
+        </label>
+        <label>IPアドレス（TCP時: Axis Studio側 / UDP時: 未使用）
+          <input id="cfg-ip" type="text" spellcheck="false" /></label>
+        <label>ポート番号（UDP時: 本PCの受信ポート）<input id="cfg-port" type="number" min="1" max="65535" /></label>
+        <label>BVH回転順序
+          <select id="cfg-rot"><option>XYZ</option><option>XZY</option><option>YXZ</option><option>YZX</option><option>ZXY</option><option>ZYX</option></select>
+        </label>
+        <div class="row">
+          <button id="cfg-apply">適用して再接続</button>
+          <button id="cfg-save" title="bridge/config.local.json に保存">既定として保存</button>
+          <button id="cfg-stop">受信停止</button>
+        </div>
+        <div id="axis-state" class="badge">-</div>
+        <div id="axis-hint" class="hint"></div>
+      </section>
+
+      <section>
+        <h2>表示設定</h2>
+        <label class="check"><input id="opt-rootlock" type="checkbox" /> Root Lock（骨盤の水平移動を固定）</label>
+        <label class="check"><input id="opt-bonelock" type="checkbox" checked /> 骨の長さを固定（休止姿勢のオフセットを使用）</label>
+        <label class="check"><input id="opt-grid" type="checkbox" checked /> 床グリッド</label>
+        <label class="check"><input id="opt-axes" type="checkbox" checked /> 座標軸（X赤 Y緑 Z青）</label>
+        <div class="row wrap">
+          <button data-view="front">正面</button><button data-view="back">背面</button>
+          <button data-view="left">左側面</button><button data-view="right">右側面</button>
+          <button data-view="oblique">斜め前方</button><button id="view-fit">全身を収める</button>
+        </div>
+      </section>
+
+      <section>
+        <h2>入力座標系（要・実機確認）</h2>
+        <label>上方向軸
+          <select id="co-up"><option value="y">Y up</option><option value="z">Z up</option></select></label>
+        <label>手系
+          <select id="co-hand"><option value="right">右手系</option><option value="left">左手系</option></select></label>
+        <label>正面向き補正 (Yaw)
+          <select id="co-yaw"><option value="0">0°</option><option value="90">90°</option><option value="180">180°</option><option value="270">270°</option></select></label>
+        <label>長さの単位
+          <select id="co-unit"><option value="cm">cm</option><option value="m">m</option></select></label>
+        <button id="rest-reset">骨長の基準を再取得</button>
+      </section>
+
+      <section>
+        <h2>Presentation</h2>
+        <div class="row">
+          <button id="btn-present">Presentation (P)</button>
+          <button id="btn-fullscreen">Fullscreen (F)</button>
+        </div>
+      </section>
+    </aside>
+
+    <main id="viewport">
+      <div id="banner" hidden></div>
+      <div id="empty" class="overlay">データ待機中…</div>
+    </main>
+
+    <aside id="right" class="panel">
+      <section class="disabled">
+        <h2>動作改変 <small>Phase 2 以降</small></h2>
+        <p class="hint">Phase 1 では未実装です。</p>
+      </section>
+      <section>
+        <h2>関節 <span id="joint-count"></span></h2>
+        <ul id="joint-list"></ul>
+      </section>
+      <section>
+        <h2>選択中の関節</h2>
+        <pre id="joint-info">（関節をクリックまたはリストから選択）</pre>
+      </section>
+    </aside>
+
+    <footer id="bottom">
+      <div id="debug"></div>
+    </footer>
+  </div>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

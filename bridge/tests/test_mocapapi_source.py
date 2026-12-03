@@ -1,0 +1,124 @@
+"""MocapApiSource against a FAKE wrapper (no hardware, no DLL)."""
+import threading
+import time
+import types
+import unittest
+
+from avatar_bridge.config import BridgeConfig
+from avatar_bridge.sources import MocapApiSource, Sink, build_hierarchy_from_avatar
+
+
+class FakeJoint:
+    def __init__(self, name, pos, rot_wxyz, children=()):
+        self.name, self.pos, self.rot, self.children = name, pos, rot_wxyz, list(children)
+
+    def get_name(self): return self.name
+    def get_children(self): return self.children
+    def get_local_position(self): return self.pos
+    def get_local_rotation(self): return self.rot
+    def get_default_local_position(self): return (0.0, -1.0, 0.0)
+
+
+def make_tree():
+    foot = FakeJoint("Foot", (0, -40, 0), (1, 0, 0, 0))
+    leg = FakeJoint("Leg", (0, -40, 0), (1, 0, 0, 0), [foot])
+    spine = FakeJoint("Spine", (None, 10, float("nan")), (0.0, 0.0, 0.0, 0.0))  # broken data
+    hips = FakeJoint("Hips", (1, 2, 3), (0.5, 0.1, 0.2, 0.3), [leg, spine])
+    return hips
+
+
+class FakeAvatar:
+    root = make_tree()
+
+    def __init__(self, handle): self.handle = handle
+    def get_root_joint(self): return self.root
+
+    def get_joints(self):
+        out, stack = [], [self.root]
+        while stack:
+            j = stack.pop(); out.append(j); stack.extend(j.children)
+        return out
+
+    def get_name(self): return "FakeAvatar"
+    def get_avatar_posture_time(self): return (1, 2, 3, 4)
+
+
+class FakeApp:
+    batches = 0
+
+    def __init__(self): self.opened = False; self.closed = False
+    def set_settings(self, s): self.settings = s
+    def open(self): self.opened = True
+    def close(self): self.closed = True
+
+    def poll_next_event(self):
+        FakeApp.batches += 1
+        if FakeApp.batches == 1:
+            return []
+        evt = lambda: types.SimpleNamespace(event_type="AvatarUpdated",
+                                            event_data=types.SimpleNamespace(avatar_handle=7))
+        return [evt(), evt(), evt()]  # 3 events queued -> only one frame must be built
+
+
+class FakeSettings:
+    def set_udp(self, port): self.udp = port
+    def set_bvh_rotation(self, r): self.rot = r
+
+
+def fake_api():
+    return types.SimpleNamespace(
+        MCPApplication=FakeApp, MCPSettings=FakeSettings, MCPAvatar=FakeAvatar,
+        MCPEventType=types.SimpleNamespace(AvatarUpdated="AvatarUpdated"),
+        MCPBvhRotation=types.SimpleNamespace(XYZ="XYZ"))
+
+
+class MocapApiSourceTests(unittest.TestCase):
+    def test_hierarchy_from_sdk_tree(self):
+        h = build_hierarchy_from_avatar(FakeAvatar(0))
+        self.assertEqual(h.names, ["Hips", "Leg", "Foot", "Spine"])
+        self.assertEqual(h.parents, [-1, 0, 1, 0])
+        self.assertEqual(h.rest, [[0.0, -1.0, 0.0]] * 4)
+
+    def test_frame_conversion_and_coalescing(self):
+        FakeApp.batches = 0
+        got = {"frames": [], "hier": [], "arrivals": 0, "opened": 0, "failed": []}
+        done = threading.Event()
+
+        def on_frame(f):
+            got["frames"].append(f); done.set()
+
+        sink = Sink(on_hierarchy=got["hier"].append, on_frame=on_frame,
+                    on_opened=lambda: got.__setitem__("opened", got["opened"] + 1),
+                    on_failed=got["failed"].append,
+                    on_arrivals=lambda n: got.__setitem__("arrivals", got["arrivals"] + n))
+        src = MocapApiSource(BridgeConfig(), sink, api_module=fake_api())
+        src.start()
+        self.assertTrue(done.wait(3))
+        src.stop()
+        self.assertEqual(got["failed"], [])
+        self.assertEqual(got["opened"], 1)
+        self.assertEqual(len(got["hier"]), 1)
+        f = got["frames"][0]
+        self.assertEqual(f.source, "mocapapi")
+        self.assertEqual(f.posture_time, [1, 2, 3, 4])
+        names = got["hier"][0].names
+        hips = names.index("Hips")
+        self.assertEqual(f.pos[3 * hips:3 * hips + 3], [1.0, 2.0, 3.0])
+        # wrapper gives (w,x,y,z)=(0.5,0.1,0.2,0.3); wire order must be x,y,z,w
+        self.assertEqual(f.rot[4 * hips:4 * hips + 4], [0.1, 0.2, 0.3, 0.5])
+        sp = names.index("Spine")
+        self.assertEqual(f.pos[3 * sp:3 * sp + 3], [0.0, 10.0, 0.0])      # None/NaN cleaned
+        self.assertEqual(f.rot[4 * sp:4 * sp + 4], [0.0, 0.0, 0.0, 1.0])  # zero quat -> identity
+        self.assertGreaterEqual(got["arrivals"], 3)  # all 3 events counted as received
+
+    def test_failure_is_reported(self):
+        failed = []
+        bad = types.SimpleNamespace(MCPApplication=lambda: (_ for _ in ()).throw(OSError("dll missing")))
+        sink = Sink(lambda h: None, lambda f: None, lambda: None, failed.append, lambda n: None)
+        src = MocapApiSource(BridgeConfig(), sink, api_module=bad)
+        src.start(); time.sleep(0.3); src.stop()
+        self.assertTrue(failed and "dll missing" in failed[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

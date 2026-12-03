@@ -1,0 +1,12 @@
+{
+  "ws_host": "127.0.0.1",
+  "ws_port": 8765,
+  "source": "mocapapi",
+  "transport": "udp",
+  "axis_ip": "127.0.0.1",
+  "axis_port": 7012,
+  "bvh_rotation": "XYZ",
+  "stall_ms": 1000,
+  "no_data_hint_ms": 3000,
+  "sim_fps": 60
+}

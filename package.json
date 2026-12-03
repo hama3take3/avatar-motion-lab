@@ -1,0 +1,28 @@
+{
+  "name": "avatar-motion-lab",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Real-time self-avatar visualization for Perception Neuron Studio (Phase 1: skeleton viewer)",
+  "scripts": {
+    "start": "node scripts/dev.mjs",
+    "start:sim": "node scripts/dev.mjs --simulated",
+    "dev": "vite",
+    "bridge": "node scripts/dev.mjs --bridge-only",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:bridge": "python -m unittest discover -s bridge/tests -t bridge -v",
+    "check": "npm run typecheck && npm test && npm run build"
+  },
+  "dependencies": {
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/three": "^0.187.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2"
+  }
+}

@@ -1,0 +1,78 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+
+export type ViewName = 'front' | 'back' | 'left' | 'right' | 'oblique';
+
+/**
+ * Scene conventions (after input conversion): Y up, right-handed, metres, floor = XZ plane.
+ * The subject is expected to face +Z. "left"/"right" refer to the SUBJECT's left/right:
+ * facing +Z, the subject's left hand is on the +X side.
+ */
+export class SceneView {
+  readonly scene = new THREE.Scene();
+  readonly camera = new THREE.PerspectiveCamera(45, 1, 0.05, 100);
+  readonly renderer: THREE.WebGLRenderer;
+  readonly controls: OrbitControls;
+  readonly subject = new THREE.Group();
+  private grid = new THREE.GridHelper(10, 20, 0x5a6270, 0x333a45);
+  private axes = new THREE.AxesHelper(0.6);
+  private ro: ResizeObserver;
+
+  constructor(private container: HTMLElement) {
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    container.appendChild(this.renderer.domElement);
+    this.scene.background = new THREE.Color(0x14171c);
+    this.scene.add(new THREE.AmbientLight(0xffffff, 0.8));
+    const sun = new THREE.DirectionalLight(0xffffff, 1.2);
+    sun.position.set(2, 4, 3);
+    this.scene.add(sun, this.grid, this.axes, this.subject);
+    this.camera.position.set(0, 1, 3);
+    this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+    this.controls.enableDamping = false; // damping adds perceived lag
+    this.controls.target.set(0, 0.9, 0);
+    this.ro = new ResizeObserver(() => this.resize());
+    this.ro.observe(container);
+    this.resize();
+  }
+
+  resize(): void {
+    const w = Math.max(1, this.container.clientWidth);
+    const h = Math.max(1, this.container.clientHeight);
+    this.renderer.setSize(w, h);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+  }
+
+  setHelpers(grid: boolean, axes: boolean): void {
+    this.grid.visible = grid;
+    this.axes.visible = axes;
+  }
+
+  /** Place the camera so a body of the given height (m) fits entirely in the viewport. */
+  setView(view: ViewName, height: number, centerY: number): void {
+    const vFov = THREE.MathUtils.degToRad(this.camera.fov);
+    const hFovHalf = Math.atan(Math.tan(vFov / 2) * this.camera.aspect);
+    const half = Math.max(height, 0.5) * 0.65; // margin; arms can extend beyond height/2 laterally
+    const dist = Math.max(half / Math.tan(vFov / 2), half / Math.tan(hFovHalf)) + 0.5;
+    const dir: Record<ViewName, [number, number, number]> = {
+      front: [0, 0, 1], back: [0, 0, -1], left: [1, 0, 0], right: [-1, 0, 0],
+      oblique: [0.6, 0.25, 0.75],
+    };
+    const d = new THREE.Vector3(...dir[view]).normalize();
+    this.controls.target.set(0, centerY, 0);
+    this.camera.position.copy(d.multiplyScalar(dist)).add(this.controls.target);
+    this.camera.up.set(0, 1, 0);
+    this.controls.update();
+  }
+
+  render(): void {
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  dispose(): void {
+    this.ro.disconnect();
+    this.controls.dispose();
+    this.renderer.dispose();
+  }
+}

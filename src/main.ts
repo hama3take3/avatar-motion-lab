@@ -1,0 +1,300 @@
+import * as THREE from 'three';
+import { RateCounter, RollingStat } from './debug/stats';
+import { BridgeClient, type WsState } from './net/BridgeClient';
+import type { BridgeConfig, FrameMsg, HierarchyMsg, StatusMsg } from './protocol/types';
+import { SceneView, type ViewName } from './render/SceneView';
+import { SkeletonView } from './render/SkeletonView';
+import { type CoordSettings, DEFAULT_COORDS } from './skeleton/coords';
+import { SkeletonModel } from './skeleton/SkeletonModel';
+import { axisStatusLabel, type Label, wsStatusLabel } from './ui/labels';
+
+const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
+
+// ---------------------------------------------------------------- persisted UI settings
+interface Settings { wsUrl: string; rootLock: boolean; boneLock: boolean; grid: boolean; axes: boolean; coords: CoordSettings }
+const STORE_KEY = 'avatar-motion-lab/settings/v1';
+const defaults: Settings = {
+  wsUrl: 'ws://127.0.0.1:8765', rootLock: false, boneLock: true, grid: true, axes: true, coords: { ...DEFAULT_COORDS },
+};
+function loadSettings(): Settings {
+  try {
+    const raw = localStorage.getItem(STORE_KEY);
+    if (raw) { const p = JSON.parse(raw); return { ...defaults, ...p, coords: { ...DEFAULT_COORDS, ...p.coords } }; }
+  } catch { /* storage unavailable: use defaults */ }
+  return { ...defaults, coords: { ...DEFAULT_COORDS } };
+}
+const settings = loadSettings();
+const saveSettings = () => { try { localStorage.setItem(STORE_KEY, JSON.stringify(settings)); } catch { /* ignore */ } };
+
+// ---------------------------------------------------------------- application state
+const sceneView = new SceneView($('viewport'));
+let model: SkeletonModel | null = null;
+let skelView: SkeletonView | null = null;
+let hierarchy: HierarchyMsg | null = null;
+let latest: FrameMsg | null = null;
+let latestArrivalMs = 0;
+let appliedSeq = -1;
+let dirty = false;
+let fitted = false;
+let selected = -1;
+let frameError = '';
+let wsState: WsState = 'closed';
+let wsDetail = '';
+let status: StatusMsg | null = null;
+let configDirty = false;
+const bridgeErrors: string[] = [];
+let parseErrors = 0;
+let framesReceived = 0;
+let lastRxMs = 0;
+let lastSource: string = '';
+const rxRate = new RateCounter(1000);
+const renderRate = new RateCounter(1000);
+const transportLat = new RollingStat(120); // bridge build -> browser receive (same-PC clocks)
+const renderLat = new RollingStat(120);    // browser receive -> drawn
+
+// ---------------------------------------------------------------- bridge client
+const client = new BridgeClient({
+  onWsState(s, detail) {
+    wsState = s; wsDetail = detail;
+    if (s !== 'open') status = null;
+    paintStatus();
+  },
+  onHello(m) { fillConfig(m.config, true); },
+  onStatus(m) { status = m; if (!configDirty) fillConfig(m.config, false); paintStatus(); },
+  onHierarchy(m) { setHierarchy(m); },
+  onFrame(m) {
+    const now = performance.now();
+    framesReceived++; lastRxMs = now; rxRate.tick(now);
+    if (m.source !== lastSource) { lastSource = m.source; updateBanner(); }
+    transportLat.push(Date.now() - m.tBridgeMs);
+    latest = m; latestArrivalMs = now; // newest wins: older unrendered frames are simply replaced
+  },
+  onBridgeError(m) { bridgeErrors.push(m.message); if (bridgeErrors.length > 3) bridgeErrors.shift(); },
+  onParseError(e) { parseErrors++; bridgeErrors.push(`protocol: ${e}`); if (bridgeErrors.length > 3) bridgeErrors.shift(); },
+});
+
+function setHierarchy(m: HierarchyMsg): void {
+  hierarchy = m;
+  skelView?.dispose();
+  model = new SkeletonModel(m.names, m.parents, m.rest);
+  skelView = new SkeletonView(model, sceneView.subject);
+  skelView.setSubjectOrientation(settings.coords);
+  selected = -1; appliedSeq = -1; fitted = false; dirty = true; frameError = '';
+  const ul = $('joint-list');
+  ul.innerHTML = '';
+  m.names.forEach((name, i) => {
+    const li = document.createElement('li');
+    li.textContent = `${i} ${name}`;
+    li.onclick = () => select(i);
+    ul.appendChild(li);
+  });
+  $('joint-count').textContent = `(${m.names.length})`;
+}
+
+function select(i: number): void {
+  selected = i;
+  skelView?.setSelected(i);
+  document.querySelectorAll('#joint-list li').forEach((li, k) => li.classList.toggle('sel', k === i));
+}
+
+// ---------------------------------------------------------------- render loop
+function fitView(view: ViewName = 'front'): void {
+  if (!model) return;
+  const e = model.extent(settings.coords.upAxis);
+  const h = Math.max(0.5, e.max - e.min);
+  sceneView.setView(view, h, (e.min + e.max) / 2);
+}
+
+function loop(now: number): void {
+  requestAnimationFrame(loop);
+  renderRate.tick(now);
+  if (model && skelView && latest && (latest.seq !== appliedSeq || dirty)) {
+    try {
+      model.applyFrame(latest.pos, latest.rot, {
+        coords: settings.coords, rootLock: settings.rootLock, lockBoneLengths: settings.boneLock,
+      });
+      skelView.update();
+      frameError = '';
+      if (latest.seq !== appliedSeq) renderLat.push(now - latestArrivalMs);
+      appliedSeq = latest.seq;
+      if (!fitted) { fitView('front'); fitted = true; }
+    } catch (e) {
+      frameError = (e as Error).message + ' (waiting for a matching hierarchy message)';
+      appliedSeq = latest.seq;
+    }
+    dirty = false;
+    $('empty').hidden = true;
+  }
+  sceneView.render();
+}
+requestAnimationFrame(loop);
+
+// ---------------------------------------------------------------- UI: status / config
+const cls = (l: Label) => `badge ${l.level}`;
+function paintStatus(): void {
+  const ws = wsStatusLabel(wsState, wsDetail);
+  $('ws-state').className = cls(ws); $('ws-state').textContent = ws.text;
+  const ax = axisStatusLabel(wsState, status);
+  $('axis-state').className = cls(ax); $('axis-state').textContent = ax.text;
+  $('axis-hint').textContent = status?.hint || (status?.state === 'error' ? status.message : '');
+  updateBanner();
+}
+function updateBanner(): void {
+  const b = $('banner');
+  const sim = status?.source === 'simulated' || lastSource === 'simulated';
+  b.hidden = !sim;
+  b.textContent = 'SIMULATED DATA — シミュレーションのテストデータです（Axis Studioの実機データではありません）';
+}
+function fillConfig(c: BridgeConfig, force: boolean): void {
+  if (!force && configDirty) return;
+  ($('cfg-source') as HTMLSelectElement).value = c.source;
+  ($('cfg-transport') as HTMLSelectElement).value = c.transport;
+  ($('cfg-ip') as HTMLInputElement).value = c.axis_ip;
+  ($('cfg-port') as HTMLInputElement).value = String(c.axis_port);
+  ($('cfg-rot') as HTMLSelectElement).value = c.bvh_rotation;
+  configDirty = false;
+}
+function readConfig(): Partial<BridgeConfig> {
+  return {
+    source: ($('cfg-source') as HTMLSelectElement).value as BridgeConfig['source'],
+    transport: ($('cfg-transport') as HTMLSelectElement).value as BridgeConfig['transport'],
+    axis_ip: ($('cfg-ip') as HTMLInputElement).value.trim(),
+    axis_port: Number(($('cfg-port') as HTMLInputElement).value),
+    bvh_rotation: ($('cfg-rot') as HTMLSelectElement).value,
+  };
+}
+for (const id of ['cfg-source', 'cfg-transport', 'cfg-ip', 'cfg-port', 'cfg-rot']) {
+  $(id).addEventListener('input', () => { configDirty = true; });
+}
+function applyConfig(persist: boolean): void {
+  if (!client.configure(readConfig(), persist)) { bridgeErrors.push('bridge not connected'); return; }
+  configDirty = false;
+  latest = null; appliedSeq = -1; framesReceived = 0; rxRate.reset(); transportLat.reset(); renderLat.reset(); lastSource = '';
+}
+$('cfg-apply').onclick = () => applyConfig(false);
+$('cfg-save').onclick = () => applyConfig(true);
+$('cfg-stop').onclick = () => { client.send({ type: 'disconnect' }); };
+$('ws-connect').onclick = () => { settings.wsUrl = ($('ws-url') as HTMLInputElement).value.trim(); saveSettings(); client.connect(settings.wsUrl); };
+$('ws-disconnect').onclick = () => client.disconnect();
+
+// ---------------------------------------------------------------- UI: display
+const bind = (id: string, get: () => boolean, set: (v: boolean) => void) => {
+  const el = $(id) as HTMLInputElement;
+  el.checked = get();
+  el.onchange = () => { set(el.checked); saveSettings(); dirty = true; applyHelpers(); };
+};
+const applyHelpers = () => sceneView.setHelpers(settings.grid, settings.axes);
+bind('opt-rootlock', () => settings.rootLock, (v) => { settings.rootLock = v; });
+bind('opt-bonelock', () => settings.boneLock, (v) => { settings.boneLock = v; });
+bind('opt-grid', () => settings.grid, (v) => { settings.grid = v; });
+bind('opt-axes', () => settings.axes, (v) => { settings.axes = v; });
+applyHelpers();
+document.querySelectorAll<HTMLButtonElement>('button[data-view]').forEach((b) => {
+  b.onclick = () => fitView(b.dataset.view as ViewName);
+});
+$('view-fit').onclick = () => fitView('front');
+
+const coordInputs: [string, (v: string) => void, string][] = [
+  ['co-up', (v) => { settings.coords.upAxis = v as 'y' | 'z'; }, settings.coords.upAxis],
+  ['co-hand', (v) => { settings.coords.handedness = v as 'right' | 'left'; }, settings.coords.handedness],
+  ['co-yaw', (v) => { settings.coords.yawDeg = Number(v); }, String(settings.coords.yawDeg)],
+  ['co-unit', (v) => { settings.coords.unit = v as 'cm' | 'm'; }, settings.coords.unit],
+];
+for (const [id, set, init] of coordInputs) {
+  const el = $(id) as HTMLSelectElement;
+  el.value = init;
+  el.onchange = () => {
+    set(el.value); saveSettings(); skelView?.setSubjectOrientation(settings.coords); dirty = true; fitted = false;
+  };
+}
+$('rest-reset').onclick = () => { model?.resetRest(); dirty = true; };
+($('ws-url') as HTMLInputElement).value = settings.wsUrl;
+
+// ---------------------------------------------------------------- UI: presentation / fullscreen
+const togglePresentation = () => { document.body.classList.toggle('presentation'); requestAnimationFrame(() => sceneView.resize()); };
+const toggleFullscreen = () => {
+  if (document.fullscreenElement) void document.exitFullscreen();
+  else void document.documentElement.requestFullscreen().catch(() => { /* denied by browser */ });
+};
+$('btn-present').onclick = togglePresentation;
+$('btn-fullscreen').onclick = toggleFullscreen;
+window.addEventListener('keydown', (e) => {
+  const t = e.target as HTMLElement;
+  if (t.tagName === 'INPUT' || t.tagName === 'SELECT') return;
+  if (e.key === 'p' || e.key === 'P') togglePresentation();
+  else if (e.key === 'f' || e.key === 'F') toggleFullscreen();
+  else if (e.key === 'Escape' && document.body.classList.contains('presentation')) togglePresentation();
+});
+document.addEventListener('fullscreenchange', () => requestAnimationFrame(() => sceneView.resize()));
+
+// ---------------------------------------------------------------- picking
+{
+  const ray = new THREE.Raycaster();
+  const el = sceneView.renderer.domElement;
+  let down: [number, number] | null = null;
+  el.addEventListener('pointerdown', (e) => { down = [e.clientX, e.clientY]; });
+  el.addEventListener('pointerup', (e) => {
+    if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4 || !skelView) return;
+    const r = el.getBoundingClientRect();
+    ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), sceneView.camera);
+    const i = skelView.pick(ray);
+    if (i >= 0) select(i);
+  });
+}
+
+// ---------------------------------------------------------------- debug panel (4 Hz)
+const f = (v: number | null, d = 1, unit = '') => (v === null || !Number.isFinite(v) ? '-' : `${v.toFixed(d)}${unit}`);
+const row = (k: string, v: string, c = '') => `<div><span class="k">${k}</span> <span class="${c}">${v}</span></div>`;
+function paintDebug(): void {
+  const now = performance.now();
+  const ax = axisStatusLabel(wsState, status);
+  const age = lastRxMs ? now - lastRxMs : null;
+  const stale = age !== null && age > 1000;
+  const parts = [
+    row('Axis Studio', ax.text, ax.level === 'ok' ? 'ok-t' : ax.level === 'bad' ? 'bad-t' : 'warn-t'),
+    row('WebSocket', wsState, wsState === 'open' ? 'ok-t' : 'bad-t'),
+    row('受信FPS(ブラウザ)', f(rxRate.rate(now), 0)),
+    row('受信FPS(ブリッジ/SDK)', f(status?.bridgeFps ?? null, 0)),
+    row('描画FPS', f(renderRate.rate(now), 0)),
+    row('最終受信から', age === null ? '-' : f(age, 0, ' ms'), stale ? 'bad-t' : ''),
+    row('受信フレーム数', String(framesReceived)),
+    row('受信関節数', String(hierarchy?.names.length ?? 0)),
+    row('SDK姿勢時刻', latest?.postureTime ? latest.postureTime.join(':') : '-'),
+    row('遅延 ブリッジ→ブラウザ', `${f(transportLat.mean, 1)} / max ${f(transportLat.max, 1)} ms`),
+    row('遅延 受信→描画', `${f(renderLat.mean, 1)} / max ${f(renderLat.max, 1)} ms`),
+  ];
+  if (model) {
+    const e = model.extent(settings.coords.upAxis);
+    parts.push(row('推定身長(上下extent)', `${f(e.max - e.min, 2, ' m')}`));
+    parts.push(row('骨オフセット基準', model.restSource));
+    parts.push(row('骨長ドリフト(ストリーム/基準)', f(model.boneLengthDrift * 1000, 2, ' mm')));
+  }
+  let msgs = '';
+  if (model?.degenerateOffsets) msgs += '警告: 非ルート関節のローカル位置がほぼ0です。骨オフセットを取得できません（BVH Transformation/データ種別の設定を確認）。 ';
+  if (frameError) msgs += `フレームエラー: ${frameError} `;
+  if (parseErrors) msgs += `プロトコルエラー ${parseErrors}件 `;
+  if (bridgeErrors.length) msgs += `ブリッジ: ${bridgeErrors[bridgeErrors.length - 1]} `;
+  $('debug').innerHTML = parts.join('') +
+    `<div class="wide" style="color:var(--muted)">遅延はソフトウェア内部で計測できる区間のみ（センサー計測→画面表示のエンドツーエンド遅延ではありません。ブリッジとブラウザが同一PCで時計を共有している前提）。</div>` +
+    (msgs ? `<div class="wide">${msgs.replace(/</g, '&lt;')}</div>` : '');
+  paintSelected();
+}
+function paintSelected(): void {
+  const el = $('joint-info');
+  if (!model || selected < 0 || !latest || latest.pos.length !== 3 * model.n) { return; }
+  const i = selected;
+  const v = (a: ArrayLike<number>, o: number, n: number) => Array.from({ length: n }, (_, k) => a[o + k].toFixed(3)).join(', ');
+  const qL = new THREE.Quaternion(model.localQuat[4 * i], model.localQuat[4 * i + 1], model.localQuat[4 * i + 2], model.localQuat[4 * i + 3]);
+  const eL = new THREE.Euler().setFromQuaternion(qL, 'XYZ');
+  const d = (r: number) => THREE.MathUtils.radToDeg(r).toFixed(1);
+  const par = model.parents[i];
+  el.textContent =
+    `name:   ${model.names[i]} (#${i})\nparent: ${par >= 0 ? model.names[par] : '(root)'}\n\n` +
+    `[生データ(SDK値)]\n local pos: ${v(latest.pos, 3 * i, 3)}\n local quat(xyzw): ${v(latest.rot, 4 * i, 4)}\n\n` +
+    `[変換後(右手系/m)]\n local pos: ${v(model.localPos, 3 * i, 3)}\n local euler XYZ(deg): ${d(eL.x)}, ${d(eL.y)}, ${d(eL.z)}\n` +
+    ` world pos: ${v(model.worldPos, 3 * i, 3)}\n world quat(xyzw): ${v(model.worldQuat, 4 * i, 4)}`;
+}
+setInterval(paintDebug, 250);
+
+paintStatus();
+client.connect(settings.wsUrl);

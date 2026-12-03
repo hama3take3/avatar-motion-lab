@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.venv/
+vendor/
+bridge/config.local.json
+__pycache__/
+*.pyc
+.vite/
+*.log
