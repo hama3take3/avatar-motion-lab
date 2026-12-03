@@ -70,8 +70,11 @@ class FakeApp:
 
 
 class FakeSettings:
+    last = None
+    def __init__(self): FakeSettings.last = self
     def set_udp(self, port): self.udp = port
     def set_bvh_rotation(self, r): self.rot = r
+    def set_bvh_transformation(self, v): self.trans = v
 
 
 def fake_api():
@@ -140,6 +143,33 @@ class MocapApiSourceTests(unittest.TestCase):
         self.assertTrue(all(f.posture_time is None for f in frames))
         self.assertEqual(NoPostureAvatar.calls, MocapApiSource.POSTURE_MAX_FAILS)  # stops asking
         self.assertNotIn("get_avatar_posture_time err", out.getvalue())          # wrapper spam suppressed
+
+    def test_position_errors_are_reported_and_transformation_setting_applied(self):
+        FakeApp.batches = 0
+        class ErrJoint(FakeJoint):
+            def get_local_position(self): return (None, None, None)  # wrapper behaviour on SDK error
+        class ErrAvatar(FakeAvatar):
+            root = ErrJoint("Hips", None, (1, 0, 0, 0), [ErrJoint("Spine", None, (1, 0, 0, 0))])
+        api = fake_api(); api.MCPAvatar = ErrAvatar
+        notes, frames = {}, []
+        got = threading.Event()
+        def on_frame(f): frames.append(f); got.set()
+        sink = Sink(lambda h: None, on_frame, lambda: None, lambda m: self.fail(m), lambda n: None,
+                    on_note=lambda k, m: notes.__setitem__(k, m))
+        src = MocapApiSource(BridgeConfig(bvh_transformation="enable"), sink, api_module=api)
+        src.start(); self.assertTrue(got.wait(3)); src.stop()
+        self.assertEqual(FakeSettings.last.trans, 1)
+        self.assertIn("2/2 joints", notes["positions"])
+        self.assertIn("including the root", notes["positions"])
+        self.assertTrue(all(v == 0.0 for v in frames[0].pos))
+
+    def test_default_transformation_does_not_call_setter(self):
+        FakeApp.batches = 0
+        done = threading.Event()
+        sink = Sink(lambda h: None, lambda f: done.set(), lambda: None, lambda m: self.fail(m), lambda n: None)
+        src = MocapApiSource(BridgeConfig(), sink, api_module=fake_api())
+        src.start(); self.assertTrue(done.wait(3)); src.stop()
+        self.assertFalse(hasattr(FakeSettings.last, "trans"))
 
     def test_failure_is_reported(self):
         failed = []

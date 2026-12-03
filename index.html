@@ -38,6 +38,9 @@
         <label>BVH回転順序
           <select id="cfg-rot"><option>XYZ</option><option>XZY</option><option>YXZ</option><option>YZX</option><option>ZXY</option><option>ZYX</option></select>
         </label>
+        <label>BVH Transformation（位置データ。SDK既定=未設定）
+          <select id="cfg-trans"><option value="default">既定（SDKに設定しない）</option><option value="enable">有効 (Enable)</option><option value="disable">無効 (Disable)</option></select>
+        </label>
         <div class="row">
           <button id="cfg-apply">適用して再接続</button>
           <button id="cfg-save" title="bridge/config.local.json に保存">既定として保存</button>

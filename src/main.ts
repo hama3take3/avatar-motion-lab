@@ -152,6 +152,7 @@ function fillConfig(c: BridgeConfig, force: boolean): void {
   ($('cfg-ip') as HTMLInputElement).value = c.axis_ip;
   ($('cfg-port') as HTMLInputElement).value = String(c.axis_port);
   ($('cfg-rot') as HTMLSelectElement).value = c.bvh_rotation;
+  ($('cfg-trans') as HTMLSelectElement).value = c.bvh_transformation ?? 'default';
   configDirty = false;
 }
 function readConfig(): Partial<BridgeConfig> {
@@ -161,9 +162,10 @@ function readConfig(): Partial<BridgeConfig> {
     axis_ip: ($('cfg-ip') as HTMLInputElement).value.trim(),
     axis_port: Number(($('cfg-port') as HTMLInputElement).value),
     bvh_rotation: ($('cfg-rot') as HTMLSelectElement).value,
+    bvh_transformation: ($('cfg-trans') as HTMLSelectElement).value as BridgeConfig['bvh_transformation'],
   };
 }
-for (const id of ['cfg-source', 'cfg-transport', 'cfg-ip', 'cfg-port', 'cfg-rot']) {
+for (const id of ['cfg-source', 'cfg-transport', 'cfg-ip', 'cfg-port', 'cfg-rot', 'cfg-trans']) {
   $(id).addEventListener('input', () => { configDirty = true; });
 }
 function applyConfig(persist: boolean): void {
@@ -270,7 +272,8 @@ function paintDebug(): void {
     parts.push(row('骨長ドリフト(ストリーム/基準)', f(model.boneLengthDrift * 1000, 2, ' mm')));
   }
   let msgs = '';
-  if (model?.degenerateOffsets) msgs += '警告: 非ルート関節のローカル位置がほぼ0です。骨オフセットを取得できません（BVH Transformation/データ種別の設定を確認）。 ';
+  if (model?.degenerateOffsets) msgs += '警告: 非ルート関節のローカル位置がほぼ0です。骨オフセットを取得できません（左パネルの「BVH Transformation」を「有効」にして再接続を試し、下記のSDK診断も確認）。 ';
+  for (const n of status?.notes ?? []) msgs += `SDK診断: ${n} `;
   if (frameError) msgs += `フレームエラー: ${frameError} `;
   if (parseErrors) msgs += `プロトコルエラー ${parseErrors}件 `;
   if (bridgeErrors.length) msgs += `ブリッジ: ${bridgeErrors[bridgeErrors.length - 1]} `;

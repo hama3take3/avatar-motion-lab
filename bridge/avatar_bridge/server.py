@@ -34,7 +34,7 @@ class Bridge:
         self.hierarchy: Hierarchy | None = None
         self.latest: Frame | None = None
         self.source: Source | None = None
-        self.sdk_note = ""
+        self.notes: dict[str, str] = {}
 
     # ---- called from the source thread ------------------------------------------------
     def _threadsafe(self, fn, *a):
@@ -48,6 +48,7 @@ class Bridge:
             on_opened=lambda: self._threadsafe(self._opened),
             on_failed=lambda m: self._threadsafe(self._failed, m),
             on_arrivals=lambda n: self._threadsafe(self._arrivals, n),
+            on_note=lambda k, m: self._threadsafe(self._note, k, m),
         )
 
     # ---- loop-thread handlers -----------------------------------------------------------
@@ -57,6 +58,13 @@ class Bridge:
 
     def _failed(self, msg: str):
         self.tracker.failed(msg)
+        self._broadcast_status()
+
+    def _note(self, key: str, msg: str | None):
+        if msg is None:
+            self.notes.pop(key, None)
+        else:
+            self.notes[key] = msg
         self._broadcast_status()
 
     def _arrivals(self, n: int):
@@ -79,7 +87,7 @@ class Bridge:
     def status_message(self) -> dict:
         snap = self.tracker.snapshot(time.monotonic(), self._ctx())
         return {"type": "status", "source": self.cfg.source, "config": self.cfg.to_dict(),
-                "bridge": __version__, "clients": len(self.clients), **snap}
+                "bridge": __version__, "clients": len(self.clients), "notes": list(self.notes.values()), **snap}
 
     def _broadcast_status(self):
         msg = dumps(self.status_message())
@@ -91,6 +99,7 @@ class Bridge:
     def start_source(self):
         self.stop_source()
         self.hierarchy, self.latest = None, None
+        self.notes = {}
         self.tracker = Tracker(self.cfg.stall_ms, self.cfg.no_data_hint_ms)
         self.source = make_source(self.cfg, self._make_sink())
         self.source.start()

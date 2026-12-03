@@ -121,6 +121,7 @@ npm run test:bridge    # ブリッジ(Python) のテスト
 - Axis Studio の座標系・単位・回転の既定値・ポート・設定画面の項目名は未確認（[docs/RESEARCH.md](docs/RESEARCH.md)）。座標系は UI の設定で補正する設計で、既定値（Y up / 右手系 / cm）は**仮置き**。
 - `vendor/` の SDK のライセンス未確認（再配布不可として扱う）。公式 Python ラッパーの `MCPSettings.set_tcp`、`get_default_local_position` の実在は未確認（無い場合は TCP 不可／初回フレーム基準に自動フォールバック）。
 - **実機ログで確認: `get_avatar_posture_time err: 12`**。12 = `NoneMessage`（SDK ヘッダの `Error_NoneMessage`）。公式ラッパーはこの関数を呼ぶたびに（成功時も）この行を print し、失敗時は例外を投げる。ブリッジは例外を捕捉して「SDK姿勢時刻」を `-` 表示にし、3回連続で失敗したら以後は呼ばず、ラッパーの出力も抑止する（フレーム自体には影響しない）。この関数が `NoneMessage` を返す条件は SDK 資料に記載がなく未確認。
+- **実機（BVH Edit・サンプルモーション再生）での報告: 受信中・約150fps・59関節だが、非ルート関節のローカル位置が 0（推定身長 0.00 m）**。ラッパーの `get_local_position` は SDK がエラーを返すと `(None,None,None)` を返し、ブリッジはこれを 0 として送るため、「位置の取得が失敗している」可能性がある。原因は未確定（SDK 資料に位置の提供条件の記載なし）。切り分け用に、左パネルに「BVH Transformation」（既定=SDKに設定しない／有効／無効）を追加し、位置取得が失敗した関節数と `get_default_local_position` の可否を「SDK診断」として画面下部に表示する。BVH Edit と BVH Capture の違いが位置に影響するかも未確認。
 - ブリッジの SDK ポーリングは 1 ms スリープ（Windows の Python 3.11+ で約 1 ms）。CPU 使用率は実機で要確認。
 - 同一 PC 以外にブラウザを置く場合、ブリッジ→ブラウザ遅延表示は時計差で不正確。
 - 指関節は PN Studio の構成によっては静止（単位クォータニオン）の可能性。

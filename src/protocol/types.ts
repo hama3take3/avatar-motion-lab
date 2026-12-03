@@ -12,6 +12,7 @@ export interface BridgeConfig {
   axis_ip: string;
   axis_port: number;
   bvh_rotation: string;
+  bvh_transformation: 'default' | 'enable' | 'disable';
   stall_ms: number;
   no_data_hint_ms: number;
   sim_fps: number;
@@ -35,6 +36,8 @@ export interface StatusMsg {
   bridgeFps: number;
   lastFrameAgeMs: number | null;
   clients: number;
+  /** diagnostics from the SDK source (e.g. position read failures) */
+  notes?: string[];
   bridge: string;
   config: BridgeConfig;
 }

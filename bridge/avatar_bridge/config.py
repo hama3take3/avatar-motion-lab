@@ -11,6 +11,7 @@ LOCAL_PATH = BRIDGE_DIR / "config.local.json"
 
 SOURCES = ("mocapapi", "simulated")
 TRANSPORTS = ("udp", "tcp")
+TRANSFORMATIONS = ("default", "enable", "disable")  # default = do not call the SDK setter
 ROTATIONS = ("XYZ", "XZY", "YXZ", "YZX", "ZXY", "ZYX")
 
 
@@ -23,6 +24,7 @@ class BridgeConfig:
     axis_ip: str = "127.0.0.1"
     axis_port: int = 7012
     bvh_rotation: str = "XYZ"
+    bvh_transformation: str = "default"
     stall_ms: int = 1000
     no_data_hint_ms: int = 3000
     sim_fps: int = 60
@@ -34,6 +36,8 @@ class BridgeConfig:
             raise ValueError(f"transport must be one of {TRANSPORTS}, got {self.transport!r}")
         if self.bvh_rotation not in ROTATIONS:
             raise ValueError(f"bvh_rotation must be one of {ROTATIONS}, got {self.bvh_rotation!r}")
+        if self.bvh_transformation not in TRANSFORMATIONS:
+            raise ValueError(f"bvh_transformation must be one of {TRANSFORMATIONS}, got {self.bvh_transformation!r}")
         for name in ("ws_port", "axis_port"):
             v = getattr(self, name)
             if not isinstance(v, int) or isinstance(v, bool) or not (1 <= v <= 65535):

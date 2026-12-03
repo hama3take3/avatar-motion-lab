@@ -32,9 +32,11 @@ class Sink:
     """Plain container of callbacks; avoids a hard dependency on the server."""
 
     def __init__(self, on_hierarchy: Callable, on_frame: Callable, on_opened: Callable,
-                 on_failed: Callable, on_arrivals: Callable):
+                 on_failed: Callable, on_arrivals: Callable, on_note: Callable | None = None):
         self.on_hierarchy, self.on_frame = on_hierarchy, on_frame
         self.on_opened, self.on_failed, self.on_arrivals = on_opened, on_failed, on_arrivals
+        # on_note(key, message): diagnostics shown in the UI; message=None clears the key
+        self.on_note = on_note or (lambda key, msg: None)
 
 
 class Source:
@@ -168,13 +170,14 @@ def _joint_name(j) -> str:
     return str(j.get_name())
 
 
-def build_hierarchy_from_avatar(avatar) -> Hierarchy:
+def build_hierarchy_from_avatar(avatar, on_note: Callable | None = None) -> Hierarchy:
     """Walk root -> children using the SDK (no hard-coded skeleton)."""
     root = avatar.get_root_joint()
     names: list[str] = []
     parents: list[int] = []
     rest: list[list[float]] = []
     rest_ok = True
+    rest_error = ""
     stack = [(root, -1)]
     while stack:
         joint, parent = stack.pop()
@@ -183,8 +186,10 @@ def build_hierarchy_from_avatar(avatar) -> Hierarchy:
         parents.append(parent)
         try:  # optional: SDK default (rest) local position, not available in every wrapper build
             rest.append(clean_floats(joint.get_default_local_position()))
-        except Exception:
+        except Exception as e:
             rest_ok = False
+            rest.append([0.0, 0.0, 0.0])
+            rest_error = rest_error or f"{type(e).__name__}: {e}"
         # reversed so children keep SDK order after popping
         for child in reversed(list(joint.get_children())):
             stack.append((child, idx))
@@ -193,6 +198,9 @@ def build_hierarchy_from_avatar(avatar) -> Hierarchy:
     except Exception:
         aname = ""
     h = Hierarchy(names=names, parents=parents, avatar_name=aname, rest=rest if rest_ok else None)
+    if on_note:
+        on_note("rest", None if rest_ok else
+                f"SDK default local position (get_default_local_position) unavailable: {rest_error}")
     h.validate()
     return h
 
@@ -217,12 +225,17 @@ class MocapApiSource(Source):
                 raise RuntimeError("This MocapApi wrapper has no MCPSettings.set_tcp; use UDP.")
             settings.set_tcp(cfg.axis_ip, cfg.axis_port)
         settings.set_bvh_rotation(getattr(api.MCPBvhRotation, cfg.bvh_rotation))
+        if cfg.bvh_transformation != "default":
+            if not hasattr(settings, "set_bvh_transformation"):
+                raise RuntimeError("This MocapApi wrapper has no MCPSettings.set_bvh_transformation.")
+            settings.set_bvh_transformation(1 if cfg.bvh_transformation == "enable" else 0)
         app.set_settings(settings)
         app.open()
         self.sink.on_opened()
         hierarchy: Hierarchy | None = None
         index: dict[str, int] = {}
         seq = 0
+        last_pos_state = None
         posture_fail = 0  # SDK posture time is optional: stop asking after repeated failures
         try:
             while not self._stop.is_set():
@@ -241,21 +254,32 @@ class MocapApiSource(Source):
                 joints = list(avatar.get_joints())
                 names = [_joint_name(j) for j in joints]
                 if hierarchy is None or set(names) != set(hierarchy.names):
-                    hierarchy = build_hierarchy_from_avatar(avatar)
+                    hierarchy = build_hierarchy_from_avatar(avatar, self.sink.on_note)
                     index = {n: i for i, n in enumerate(hierarchy.names)}
                     self.sink.on_hierarchy(hierarchy)
                 n = len(hierarchy.names)
                 pos = [0.0] * (3 * n)
                 rot = [0.0, 0.0, 0.0, 1.0] * n
+                pos_failed = 0
+                root_failed = False
                 for j, name in zip(joints, names):
                     i = index[name]
                     p = j.get_local_position()
-                    pos[3 * i:3 * i + 3] = clean_floats(p)
+                    if p is None or any(v is None for v in p):  # wrapper returns Nones on SDK error
+                        pos_failed += 1
+                        root_failed = root_failed or hierarchy.parents[i] < 0
+                    pos[3 * i:3 * i + 3] = clean_floats(p if p is not None else (None, None, None))
                     w, x, y, z = j.get_local_rotation()  # wrapper order is (w, x, y, z)
                     q = clean_floats((x, y, z, w))
                     if q == [0.0, 0.0, 0.0, 0.0]:
                         q = [0.0, 0.0, 0.0, 1.0]
                     rot[4 * i:4 * i + 4] = q
+                if (pos_failed, root_failed) != last_pos_state:
+                    last_pos_state = (pos_failed, root_failed)
+                    self.sink.on_note("positions", None if pos_failed == 0 else
+                        f"get_local_position failed on {pos_failed}/{n} joints"
+                        f"{' (including the root)' if root_failed else ''}; those positions are sent as 0. "
+                        f"BVH transformation setting: {cfg.bvh_transformation}.")
                 posture = None
                 if posture_fail < self.POSTURE_MAX_FAILS:
                     try:
