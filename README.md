@@ -1,9 +1,11 @@
-# Avatar Motion Lab — Phase 1: リアルタイム骨格可視化
+# Avatar Motion Lab — Phase 1〜2: 骨格可視化・リアルタイム動作改変
 
 Noitom **Perception Neuron Studio** + **Axis Studio** の IMU モーションキャプチャを、実験用 Windows PC 内だけで（クラウド不使用）ブラウザの Three.js にリアルタイム表示するシステムです。HCI／運動学習の研究用途で、将来的に動作改変・Mixamo アバター表示（Phase 2/3）へ拡張します。
 
-> **現在のステータス: Phase 1（骨格可視化のみ）。実機（Axis Studio）での基本動作を確認済み。**
-> 確認済み範囲は Axis Studio の **BVH-Edit（サンプルモーション再生）** です（下記「実機確認済み」）。センサー装着のライブ計測（BVH-Capture）・トレッドミル実験での確認はまだです。動作改変・FBX インポートは未実装です。
+> **現在のステータス**
+> - **Phase 1（骨格可視化）**: 実機（Axis Studio BVH-Edit サンプル再生）で確認済み。
+> - **Phase 2（リアルタイム動作改変: 体幹前傾）**: 実装・自動テスト済み。**実機では未確認**（下記「Phase 2」の確認手順）。
+> - Phase 3（Mixamo FBX アバター）: 未着手。
 
 ## 構成
 
@@ -27,8 +29,9 @@ src/
   protocol/             メッセージ型・検証付きパーサー
   net/                  WebSocket クライアント（自動再接続）
   skeleton/             座標系変換・FK・Root Lock・骨長維持（three 非依存の純粋計算）
-  render/               SceneView（カメラ/グリッド/視点）, SkeletonView（球+円柱, Instanced）
-  ui/ debug/            状態ラベル、FPS・遅延統計
+  render/               layout（表示モード配置）, SceneView（カメラ/グリッド/視点）, SkeletonView（球+円柱, Instanced）
+  motion/               Phase 2: pipeline（入力→改変→出力）, trunk（体幹前傾）, baseline, record（研究用記録構造）, math
+  ui/ debug/            状態ラベル、FPS・遅延統計、右パネル（motionPanel）
   main.ts               アプリ組み立て・UI
 tests/                  Vitest（パーサー・骨格・統計・ラベル）＋ブリッジ生成のシミュレーションfixture
 scripts/                setup.ps1（Windowsセットアップ）, dev.mjs（ブリッジ+Vite同時起動）
@@ -127,6 +130,37 @@ Axis Studio / WebSocket 状態、受信FPS（ブラウザ到着・ブリッジ/S
 9. トレッドミル走行で Root Lock の ON/OFF、描画の滑らかさ、遅延表示を確認。
 10. 結果（特に 4–8 で設定した座標系、骨オフセット基準、関節名一覧、実際の Axis Studio の設定画面の項目名・ポート）を共有してください。Phase 2 以降の前提になります。
 
+## Phase 2: リアルタイム動作改変（体幹前傾）
+
+原動作（Motion Input）は上書きせず、そのコピーに改変（Motion Modifier）を適用して Motion Output を作ります。右パネル「動作改変」で操作します。
+
+### 体幹前傾の定義
+- 前傾方向は**身体基準**（カメラやワールドではない）。骨盤の左右軸（右股関節→左股関節）と、骨盤→最初の脊椎の向きから前方・上方を定め、その左右軸まわりに回転させる。
+- 変更量は骨盤と Neck の間の脊椎関節（例: Spine, Spine1, Spine2）に**等分配**（全身を傾けない）。正＝前傾が増える、負＝後傾。
+- 「体幹角」＝最上部脊椎の骨盤に対するピッチ。改変後は入力＋変更量になる（単体テストで厳密確認）。
+
+### モード
+- **Fixed Offset**: `出力角 = 入力角 + offset`（offset: −30〜+30°、1°刻み、初期0°、Resetで0）
+- **Baseline Reference**: `出力角 = baseline + gain × (入力角 − baseline) + offset`。「基準を取得」で指定秒数の入力角の平均を baseline とする（原動作から計測。offset は混入しない）。baseline 未取得の間は gain は効かない。
+- 総変更量は ±90° に制限。
+
+### 表示モード
+Original Motion Only / Modified Motion Only / Side-by-Side Comparison / Overlay Comparison。原動作は青系、改変後はピンク系（選択関節は黄）。
+
+### 拡張・研究用
+- 新しい改変（肘・肩・腕振り・膝・股関節・左右非対称）は `MotionModifier`（`src/motion/pipeline.ts`）を実装して `MotionPipeline.modifiers` に追加する。
+- `src/motion/record.ts` に、フレーム番号・時刻・原/改変の関節位置と回転・全改変パラメータ・条件・baseline を持つ記録構造（`buildFrameRecord`）がある。原/改変は同一 `seq` で対応付く。**実際の保存・ファイル出力は未実装。**
+
+### Phase 2 実機確認手順
+1. Phase 1 と同様に起動し受信中にする（BVH-Edit 再生または BVH-Capture）。
+2. 右パネルで「体幹角」が表示され、骨格が解決（Spine 系列の名前が出る）されているか確認。
+3. 表示を Side-by-Side にし、offset を +15 → 改変側（ピンク）の上体が**前方へ**傾くか、−15 で後方か。向きが逆なら報告。
+4. Overlay で下半身・腕が原動作と一致し、体幹だけ変わるか。Original Only でオリジナルが改変の影響を受けないか。
+5. Reset で offset=0、改変＝原動作に戻るか。
+6. Baseline Reference: 走行（または再生）中に基準取得 → gain を 0 / 0.5 / 1 / 1.5 に。gain=0 で体幹角が baseline 付近に固定、gain=1 で offset のみになるか。
+7. 遅延表示（受信→描画）が Phase 1 から悪化していないか、描画FPSを確認。
+8. トレッドミル前のディスプレイで Presentation Mode / フルスクリーンでの見え方を確認。
+
 ## テスト・ビルド
 
 ```powershell
@@ -148,4 +182,6 @@ npm run test:bridge    # ブリッジ(Python) のテスト
 - ブリッジの SDK ポーリングは 1 ms スリープ（Windows の Python 3.11+ で約 1 ms）。CPU 使用率は実機で要確認。
 - 同一 PC 以外にブラウザを置く場合、ブリッジ→ブラウザ遅延表示は時計差で不正確。
 - 指関節は PN Studio の構成によっては静止（単位クォータニオン）の可能性。
-- Phase 1 の範囲外: 動作改変、FBX/アバター、リターゲティング、データ記録（`seq`/`tBridgeMs` は将来の対応付け用に保持）。
+- **Phase 2 未確認**: 実機でのすべて（前傾方向の正負、59関節骨格でのリグ解決、ライブ計測中の baseline 取得、トレッドミル上の見え方）。ヘッドレス Chromium＋シミュレーションでのみ動作確認。実機の関節名が想定（Hips/UpLeg/Spine系/Neck）と異なる場合、リグが解決できず改変は無効になる（画面にエラー表示）。
+- 改変は骨格（FK）のみ。足の接地補正・慣性は考慮しない（体幹前傾で足位置は動かない）。offset/gain は再読み込みで 0/1 に戻る（表示モード・モード・取得秒数は保存）。
+- データ記録の保存、FBX/アバター、リターゲティングは範囲外（Phase 3 以降／未実装）。

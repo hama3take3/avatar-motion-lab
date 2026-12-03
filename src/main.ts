@@ -4,6 +4,9 @@ import { BridgeClient, type WsState } from './net/BridgeClient';
 import type { BridgeConfig, FrameMsg, HierarchyMsg, StatusMsg } from './protocol/types';
 import { SceneView, type ViewName } from './render/SceneView';
 import { SkeletonView } from './render/SkeletonView';
+import { type DisplayMode, layoutFor } from './render/layout';
+import { type ModInfo, type ModMode, MotionPipeline } from './motion/pipeline';
+import { initMotionPanel } from './ui/motionPanel';
 import { type CoordSettings, DEFAULT_COORDS } from './skeleton/coords';
 import { SkeletonModel } from './skeleton/SkeletonModel';
 import { type BvhHierarchy, matchRestToHierarchy, parseBvhHierarchy } from './skeleton/bvh';
@@ -12,17 +15,22 @@ import { axisStatusLabel, type Label, wsStatusLabel } from './ui/labels';
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 
 // ---------------------------------------------------------------- persisted UI settings
-interface Settings { wsUrl: string; rootLock: boolean; boneLock: boolean; grid: boolean; axes: boolean; coords: CoordSettings }
+interface Settings {
+  wsUrl: string; rootLock: boolean; boneLock: boolean; grid: boolean; axes: boolean; coords: CoordSettings;
+  /** persisted motion-panel choices (offset / gain are deliberately NOT persisted: always start at 0 / 1) */
+  mod: { display: DisplayMode; mode: ModMode; seconds: number };
+}
 const STORE_KEY = 'avatar-motion-lab/settings/v1';
 const defaults: Settings = {
   wsUrl: 'ws://127.0.0.1:8765', rootLock: false, boneLock: true, grid: true, axes: true, coords: { ...DEFAULT_COORDS },
+  mod: { display: 'original', mode: 'fixed', seconds: 5 },
 };
 function loadSettings(): Settings {
   try {
     const raw = localStorage.getItem(STORE_KEY);
-    if (raw) { const p = JSON.parse(raw); return { ...defaults, ...p, coords: { ...DEFAULT_COORDS, ...p.coords } }; }
+    if (raw) { const p = JSON.parse(raw); return { ...defaults, ...p, coords: { ...DEFAULT_COORDS, ...p.coords }, mod: { ...defaults.mod, ...p.mod } }; }
   } catch { /* storage unavailable: use defaults */ }
-  return { ...defaults, coords: { ...DEFAULT_COORDS } };
+  return { ...defaults, coords: { ...DEFAULT_COORDS }, mod: { ...defaults.mod } };
 }
 const settings = loadSettings();
 const saveSettings = () => { try { localStorage.setItem(STORE_KEY, JSON.stringify(settings)); } catch { /* ignore */ } };
@@ -30,7 +38,11 @@ const saveSettings = () => { try { localStorage.setItem(STORE_KEY, JSON.stringif
 // ---------------------------------------------------------------- application state
 const sceneView = new SceneView($('viewport'));
 let model: SkeletonModel | null = null;
-let skelView: SkeletonView | null = null;
+let viewOrig: SkeletonView | null = null;
+let viewMod: SkeletonView | null = null;
+const pipeline = new MotionPipeline();
+let modInfo: ModInfo | null = null;
+let displayMode: DisplayMode = settings.mod.display;
 let hierarchy: HierarchyMsg | null = null;
 let latest: FrameMsg | null = null;
 let latestArrivalMs = 0;
@@ -78,11 +90,14 @@ const client = new BridgeClient({
 
 function setHierarchy(m: HierarchyMsg): void {
   hierarchy = m;
-  skelView?.dispose();
+  viewOrig?.dispose(); viewMod?.dispose();
+  pipeline.trunk.clearBaseline(); // a baseline belongs to one skeleton / session
   model = new SkeletonModel(m.names, m.parents, m.rest);
   applyBvhRest();
-  skelView = new SkeletonView(model, sceneView.subject);
-  skelView.setSubjectOrientation(settings.coords);
+  viewOrig = new SkeletonView(model, sceneView.subject, 'original');
+  viewMod = new SkeletonView(model, sceneView.subject, 'modified');
+  setOrientation();
+  applyLayout();
   selected = -1; appliedSeq = -1; fitted = false; dirty = true; frameError = '';
   const ul = $('joint-list');
   ul.innerHTML = '';
@@ -138,9 +153,20 @@ $('bvh-clear').onclick = () => {
   applyBvhRest();
 };
 
+function setOrientation(): void {
+  viewOrig?.setSubjectOrientation(settings.coords);
+  viewMod?.setSubjectOrientation(settings.coords);
+}
+function applyLayout(): void {
+  const l = layoutFor(displayMode);
+  if (viewOrig) { viewOrig.group.visible = l.originalVisible; viewOrig.group.position.set(l.originalX, 0, 0); }
+  if (viewMod) { viewMod.group.visible = l.modifiedVisible; viewMod.group.position.set(l.modifiedX, 0, 0); }
+  dirty = true; fitted = false;
+}
+
 function select(i: number): void {
   selected = i;
-  skelView?.setSelected(i);
+  viewOrig?.setSelected(i); viewMod?.setSelected(i);
   document.querySelectorAll('#joint-list li').forEach((li, k) => li.classList.toggle('sel', k === i));
 }
 
@@ -149,20 +175,28 @@ function fitView(view: ViewName = 'front'): void {
   if (!model) return;
   const e = model.extent(settings.coords.upAxis);
   const h = Math.max(0.5, e.max - e.min);
-  sceneView.setView(view, h, (e.min + e.max) / 2);
+  sceneView.setView(view, h, (e.min + e.max) / 2, layoutFor(displayMode).extraHalfWidth);
 }
 
 function loop(now: number): void {
   requestAnimationFrame(loop);
   renderRate.tick(now);
-  if (model && skelView && latest && (latest.seq !== appliedSeq || dirty)) {
+  if (model && viewOrig && viewMod && latest && (latest.seq !== appliedSeq || dirty)) {
+    const isNewFrame = latest.seq !== appliedSeq;
     try {
-      model.applyFrame(latest.pos, latest.rot, {
+      // Motion Input: measured pose (never modified below)
+      model.prepare(latest.pos, latest.rot, {
         coords: settings.coords, rootLock: settings.rootLock, lockBoneLengths: settings.boneLock,
       });
-      skelView.update();
+      model.solve(model.localQuat, model.worldPos, model.worldQuat);
+      // Motion Modifier -> Motion Output: separate buffer, same root / offsets
+      pipeline.process(model, now, isNewFrame);
+      modInfo = pipeline.trunk.info;
+      model.solve(pipeline.modifiedLocalQuat, model.modifiedPos, model.modifiedQuat);
+      if (viewOrig.group.visible) viewOrig.update();
+      if (viewMod.group.visible) viewMod.update();
       frameError = '';
-      if (latest.seq !== appliedSeq) renderLat.push(now - latestArrivalMs);
+      if (isNewFrame) renderLat.push(now - latestArrivalMs);
       appliedSeq = latest.seq;
       if (!fitted) { fitView('front'); fitted = true; }
     } catch (e) {
@@ -253,11 +287,18 @@ for (const [id, set, init] of coordInputs) {
   const el = $(id) as HTMLSelectElement;
   el.value = init;
   el.onchange = () => {
-    set(el.value); saveSettings(); skelView?.setSubjectOrientation(settings.coords); dirty = true; fitted = false;
+    set(el.value); saveSettings(); setOrientation(); dirty = true; fitted = false;
   };
 }
 $('rest-reset').onclick = () => { model?.resetRest(); dirty = true; };
 ($('ws-url') as HTMLInputElement).value = settings.wsUrl;
+
+// ---------------------------------------------------------------- UI: motion modification (Phase 2)
+const motionPanel = initMotionPanel(pipeline.trunk, { display: settings.mod.display, mode: settings.mod.mode, seconds: settings.mod.seconds }, {
+  onDisplay(m) { displayMode = m; applyLayout(); },
+  onParams() { dirty = true; },
+  onPersist(p) { settings.mod = { ...p }; saveSettings(); },
+});
 
 // ---------------------------------------------------------------- UI: presentation / fullscreen
 const togglePresentation = () => { document.body.classList.toggle('presentation'); requestAnimationFrame(() => sceneView.resize()); };
@@ -283,11 +324,14 @@ document.addEventListener('fullscreenchange', () => requestAnimationFrame(() => 
   let down: [number, number] | null = null;
   el.addEventListener('pointerdown', (e) => { down = [e.clientX, e.clientY]; });
   el.addEventListener('pointerup', (e) => {
-    if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4 || !skelView) return;
+    if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return;
     const r = el.getBoundingClientRect();
     ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), sceneView.camera);
-    const i = skelView.pick(ray);
-    if (i >= 0) select(i);
+    const hits = [viewOrig, viewMod]
+      .filter((v): v is SkeletonView => !!v && v.group.visible)
+      .map((v) => v.pick(ray)).filter((h): h is { index: number; distance: number } => h !== null)
+      .sort((a, b) => a.distance - b.distance);
+    if (hits.length) select(hits[0].index);
   });
 }
 
@@ -318,6 +362,11 @@ function paintDebug(): void {
     parts.push(row('骨オフセット基準', model.restSource));
     parts.push(row('骨長ドリフト(ストリーム/基準)', f(model.boneLengthDrift * 1000, 2, ' mm')));
   }
+  if (modInfo) {
+    parts.push(modInfo.ok
+      ? row('体幹角 入力→出力', `${f(modInfo.inputDeg, 1)}° → ${f(modInfo.outputDeg, 1)}° (Δ${f(modInfo.deltaDeg, 1)}°)`)
+      : row('動作改変', `不可: ${modInfo.error}`, 'bad-t'));
+  }
   let msgs = '';
   if (model?.degenerateOffsets && model.restSource === 'bvh-file') msgs += '情報: ストリームの非ルート位置は0のため、BVHファイルの骨オフセットで骨格を構成しています。 ';
   else if (model?.degenerateOffsets) msgs += '警告: 非ルート関節のローカル位置がほぼ0で、骨オフセットを取得できません。左パネル「骨オフセット（BVHファイル）」で同じ骨格の .bvh を読み込んでください。 ';
@@ -330,6 +379,7 @@ function paintDebug(): void {
     `<div class="wide" style="color:var(--muted)">遅延はソフトウェア内部で計測できる区間のみ（センサー計測→画面表示のエンドツーエンド遅延ではありません。ブリッジとブラウザが同一PCで時計を共有している前提）。</div>` +
     (msgs ? `<div class="wide">${msgs.replace(/</g, '&lt;')}</div>` : '');
   paintSelected();
+  motionPanel.paint(modInfo);
 }
 function paintSelected(): void {
   const el = $('joint-info');
@@ -344,7 +394,8 @@ function paintSelected(): void {
     `name:   ${model.names[i]} (#${i})\nparent: ${par >= 0 ? model.names[par] : '(root)'}\n\n` +
     `[生データ(SDK値)]\n local pos: ${v(latest.pos, 3 * i, 3)}\n local quat(xyzw): ${v(latest.rot, 4 * i, 4)}\n\n` +
     `[変換後(右手系/m)]\n local pos: ${v(model.localPos, 3 * i, 3)}\n local euler XYZ(deg): ${d(eL.x)}, ${d(eL.y)}, ${d(eL.z)}\n` +
-    ` world pos: ${v(model.worldPos, 3 * i, 3)}\n world quat(xyzw): ${v(model.worldQuat, 4 * i, 4)}`;
+    ` world pos: ${v(model.worldPos, 3 * i, 3)}\n world quat(xyzw): ${v(model.worldQuat, 4 * i, 4)}\n\n` +
+    `[改変後(Modified)]\n world pos: ${v(model.modifiedPos, 3 * i, 3)}\n world quat(xyzw): ${v(model.modifiedQuat, 4 * i, 4)}`;
 }
 setInterval(paintDebug, 250);
 

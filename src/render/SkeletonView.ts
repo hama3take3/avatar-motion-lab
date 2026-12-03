@@ -3,7 +3,13 @@ import { type CoordSettings, subjectQuaternion } from '../skeleton/coords';
 import type { SkeletonModel } from '../skeleton/SkeletonModel';
 
 const FINGER = /(Thumb|Index|Middle|Ring|Pinky)/;
-const COLORS = { joint: 0x4cc2ff, finger: 0x8ad8ff, bone: 0xdfe6ee, selected: 0xff9f1a };
+export type PoseKind = 'original' | 'modified';
+/** Original = blue/grey, Modified = magenta/pink, selected joint = yellow (same in both). */
+const PALETTE = {
+  original: { joint: 0x4cc2ff, finger: 0x8ad8ff, bone: 0xdfe6ee },
+  modified: { joint: 0xff5fa8, finger: 0xff9cc8, bone: 0xffd2e6 },
+  selected: 0xffe14d,
+};
 
 /** Spheres for joints, cylinders for bones. Instanced: 2 draw calls regardless of joint count. */
 export class SkeletonView {
@@ -19,17 +25,17 @@ export class SkeletonView {
   private readonly up = new THREE.Vector3(0, 1, 0);
   readonly group = new THREE.Group();
 
-  constructor(private model: SkeletonModel, private parent: THREE.Object3D) {
+  constructor(private model: SkeletonModel, private parent: THREE.Object3D, readonly kind: PoseKind = 'original') {
     const n = model.n;
     this.radius = model.names.map((name) => (FINGER.test(name) ? 0.007 : 0.02));
     this.joints = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 14, 10),
       new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.5 }), n);
     for (let i = 0; i < n; i++) {
       if (model.parents[i] >= 0) this.boneChild.push(i);
-      this.joints.setColorAt(i, new THREE.Color(FINGER.test(model.names[i]) ? COLORS.finger : COLORS.joint));
+      this.joints.setColorAt(i, new THREE.Color(FINGER.test(model.names[i]) ? PALETTE[kind].finger : PALETTE[kind].joint));
     }
     this.bones = new THREE.InstancedMesh(new THREE.CylinderGeometry(1, 1, 1, 8, 1, false),
-      new THREE.MeshStandardMaterial({ color: COLORS.bone, roughness: 0.7 }), Math.max(1, this.boneChild.length));
+      new THREE.MeshStandardMaterial({ color: PALETTE[kind].bone, roughness: 0.7 }), Math.max(1, this.boneChild.length));
     this.bones.count = this.boneChild.length;
     for (const mesh of [this.joints, this.bones]) {
       mesh.frustumCulled = false;
@@ -45,8 +51,8 @@ export class SkeletonView {
   }
 
   setSelected(idx: number): void {
-    const col = (i: number) => new THREE.Color(i === this.selected ? COLORS.selected
-      : FINGER.test(this.model.names[i]) ? COLORS.finger : COLORS.joint);
+    const col = (i: number) => new THREE.Color(i === this.selected ? PALETTE.selected
+      : FINGER.test(this.model.names[i]) ? PALETTE[this.kind].finger : PALETTE[this.kind].joint);
     const old = this.selected;
     this.selected = idx;
     if (old >= 0) this.joints.setColorAt(old, col(old));
@@ -54,15 +60,15 @@ export class SkeletonView {
     if (this.joints.instanceColor) this.joints.instanceColor.needsUpdate = true;
   }
 
-  /** Pick the nearest joint under a ray in *scene* space; returns joint index or -1. */
-  pick(raycaster: THREE.Raycaster): number {
+  /** Pick the nearest joint under a ray in *scene* space (null when nothing is hit). */
+  pick(raycaster: THREE.Raycaster): { index: number; distance: number } | null {
     this.group.updateMatrixWorld(true);
     const hit = raycaster.intersectObject(this.joints, false)[0];
-    return hit?.instanceId ?? -1;
+    return hit?.instanceId === undefined ? null : { index: hit.instanceId, distance: hit.distance };
   }
 
   update(): void {
-    const wp = this.model.worldPos;
+    const wp = this.kind === 'original' ? this.model.worldPos : this.model.modifiedPos;
     for (let i = 0; i < this.model.n; i++) {
       const r = this.radius[i] * (i === this.selected ? 1.5 : 1);
       this.m.compose(this.v.set(wp[3 * i], wp[3 * i + 1], wp[3 * i + 2]), this.q.identity(), this.s.set(r, r, r));

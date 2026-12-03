@@ -18,8 +18,14 @@ export type RestSource = 'bvh-file' | 'sdk-default' | 'first-frame' | 'none';
  */
 export class SkeletonModel {
   readonly n: number;
+  /** world pose of the ORIGINAL (measured) motion */
   readonly worldPos: Float32Array;
   readonly worldQuat: Float32Array;
+  /** world pose of the MODIFIED motion (filled by solve(); same root/offsets, other rotations) */
+  readonly modifiedPos: Float32Array;
+  readonly modifiedQuat: Float32Array;
+  /** local offsets used for forward kinematics (rest or stream, root lock applied); metres */
+  readonly usedPos: Float32Array;
   /** converted local transform actually used (metres) */
   readonly localPos: Float32Array;
   readonly localQuat: Float32Array;
@@ -39,6 +45,9 @@ export class SkeletonModel {
     this.n = names.length;
     this.worldPos = new Float32Array(3 * this.n);
     this.worldQuat = new Float32Array(4 * this.n);
+    this.modifiedPos = new Float32Array(3 * this.n);
+    this.modifiedQuat = new Float32Array(4 * this.n);
+    this.usedPos = new Float32Array(3 * this.n);
     this.localPos = new Float32Array(3 * this.n);
     this.localQuat = new Float32Array(4 * this.n);
     this.sdkRestRaw = sdkRest;
@@ -62,7 +71,17 @@ export class SkeletonModel {
     return this.names.indexOf(name);
   }
 
+  /** Convenience: prepare + solve the original pose. */
   applyFrame(pos: Float32Array, rot: Float32Array, o: ApplyOptions): void {
+    this.prepare(pos, rot, o);
+    this.solve(this.localQuat, this.worldPos, this.worldQuat);
+  }
+
+  /**
+   * Convert the incoming frame (coordinates, units, quaternion normalisation), maintain the
+   * rest offsets / bone statistics and build `usedPos`. Does NOT run forward kinematics.
+   */
+  prepare(pos: Float32Array, rot: Float32Array, o: ApplyOptions): void {
     if (pos.length !== 3 * this.n || rot.length !== 4 * this.n) {
       throw new Error(`frame has ${pos.length / 3} joints, skeleton has ${this.n}`);
     }
@@ -95,7 +114,7 @@ export class SkeletonModel {
     }
     this.boneLengthDrift = drift;
     this.degenerateOffsets = this.n > 1 && maxStreamLen < 1e-6;
-    // 4) forward kinematics
+    // 4) offsets used by FK: rest offsets when locked/degenerate, root lock on the pelvis
     const up = o.coords.upAxis === 'y' ? 1 : 2;
     for (let i = 0; i < this.n; i++) {
       const par = this.parents[i];
@@ -103,28 +122,40 @@ export class SkeletonModel {
       if (par >= 0 && (o.lockBoneLengths || this.degenerateOffsets) && this.rest) {
         lx = this.rest[3 * i]; ly = this.rest[3 * i + 1]; lz = this.rest[3 * i + 2];
       }
+      if (par < 0 && o.rootLock) { // zero the two horizontal components (relative to the up axis)
+        lx = 0; // X is horizontal for both Y-up and Z-up
+        if (up !== 1) ly = 0;
+        if (up !== 2) lz = 0;
+      }
+      this.usedPos[3 * i] = lx; this.usedPos[3 * i + 1] = ly; this.usedPos[3 * i + 2] = lz;
+    }
+  }
+
+  /**
+   * Forward kinematics: world pose for the given LOCAL quaternions (4 per joint) using `usedPos`.
+   * Pass `localQuat` (original) or a modified copy; the output arrays decide which pose is filled.
+   */
+  solve(localQuat: Float32Array, outPos: Float32Array, outQuat: Float32Array): void {
+    for (let i = 0; i < this.n; i++) {
+      const par = this.parents[i];
+      const lx = this.usedPos[3 * i], ly = this.usedPos[3 * i + 1], lz = this.usedPos[3 * i + 2];
       if (par < 0) {
-        if (o.rootLock) { // zero the two horizontal components (relative to the up axis)
-          lx = 0; // X is horizontal for both Y-up and Z-up
-          if (up !== 1) ly = 0;
-          if (up !== 2) lz = 0;
-        }
-        this.worldPos[3 * i] = lx; this.worldPos[3 * i + 1] = ly; this.worldPos[3 * i + 2] = lz;
-        this.worldQuat.set(this.localQuat.subarray(4 * i, 4 * i + 4), 4 * i);
+        outPos[3 * i] = lx; outPos[3 * i + 1] = ly; outPos[3 * i + 2] = lz;
+        for (let k = 0; k < 4; k++) outQuat[4 * i + k] = localQuat[4 * i + k];
       } else {
-        const px = this.worldQuat[4 * par], py = this.worldQuat[4 * par + 1];
-        const pz = this.worldQuat[4 * par + 2], pw = this.worldQuat[4 * par + 3];
+        const px = outQuat[4 * par], py = outQuat[4 * par + 1];
+        const pz = outQuat[4 * par + 2], pw = outQuat[4 * par + 3];
         // rotate local offset by parent's world quaternion: v' = v + 2w(u×v) + 2u×(u×v)
         const tx = 2 * (py * lz - pz * ly), ty = 2 * (pz * lx - px * lz), tz = 2 * (px * ly - py * lx);
-        this.worldPos[3 * i] = this.worldPos[3 * par] + lx + pw * tx + (py * tz - pz * ty);
-        this.worldPos[3 * i + 1] = this.worldPos[3 * par + 1] + ly + pw * ty + (pz * tx - px * tz);
-        this.worldPos[3 * i + 2] = this.worldPos[3 * par + 2] + lz + pw * tz + (px * ty - py * tx);
-        const a = this.worldQuat.subarray(4 * par, 4 * par + 4), b = this.localQuat.subarray(4 * i, 4 * i + 4);
+        outPos[3 * i] = outPos[3 * par] + lx + pw * tx + (py * tz - pz * ty);
+        outPos[3 * i + 1] = outPos[3 * par + 1] + ly + pw * ty + (pz * tx - px * tz);
+        outPos[3 * i + 2] = outPos[3 * par + 2] + lz + pw * tz + (px * ty - py * tx);
+        const bx = localQuat[4 * i], by = localQuat[4 * i + 1], bz = localQuat[4 * i + 2], bw = localQuat[4 * i + 3];
         const w = 4 * i;
-        this.worldQuat[w] = a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1];
-        this.worldQuat[w + 1] = a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0];
-        this.worldQuat[w + 2] = a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3];
-        this.worldQuat[w + 3] = a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2];
+        outQuat[w] = pw * bx + px * bw + py * bz - pz * by;
+        outQuat[w + 1] = pw * by - px * bz + py * bw + pz * bx;
+        outQuat[w + 2] = pw * bz + px * by - py * bx + pz * bw;
+        outQuat[w + 3] = pw * bw - px * bx - py * by - pz * bz;
       }
     }
   }

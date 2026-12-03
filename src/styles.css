@@ -42,3 +42,15 @@ pre { margin: 0; font: 12px/1.4 ui-monospace, Consolas, monospace; white-space: 
 body.presentation #left, body.presentation #right, body.presentation #bottom, body.presentation #empty { display: none; }
 body.presentation #app { grid-template-columns: 1fr; grid-template-rows: 1fr; grid-template-areas: "view"; }
 body.presentation #banner { opacity: .85; }
+
+/* Phase 2: motion modification panel */
+.legend { margin: 4px 0 8px; color: var(--muted); font-size: 12px; }
+.legend .sw { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin: 0 4px 0 8px; vertical-align: middle; }
+.legend .sw:first-child { margin-left: 0; }
+.sw.orig { background: #4cc2ff; } .sw.mod { background: #ff5fa8; }
+.formula { font: 11px ui-monospace, Consolas, monospace; color: var(--muted); margin: 2px 0 6px; white-space: pre-wrap; }
+.slider-row { align-items: center; } .slider-row input[type=range] { flex: 1; min-width: 0; }
+.slider-row input[type=number] { width: 58px; margin-top: 0; }
+input[type=range] { width: 100%; accent-color: #ff5fa8; }
+#baseline-box[hidden] { display: none; }
+#mod-info { margin-top: 6px; color: var(--muted); }

@@ -99,9 +99,42 @@
     </main>
 
     <aside id="right" class="panel">
-      <section class="disabled">
-        <h2>動作改変 <small>Phase 2 以降</small></h2>
-        <p class="hint">Phase 1 では未実装です。</p>
+      <section id="mod-panel">
+        <h2>動作改変 <small>Phase 2</small></h2>
+        <label>表示モード
+          <select id="mod-display">
+            <option value="original">Original Motion Only</option>
+            <option value="modified">Modified Motion Only</option>
+            <option value="side-by-side">Side-by-Side Comparison</option>
+            <option value="overlay">Overlay Comparison</option>
+          </select>
+        </label>
+        <div class="legend"><span class="sw orig"></span>Original（実測） <span class="sw mod"></span>Modified（改変後）</div>
+        <label>改変方式
+          <select id="mod-mode">
+            <option value="fixed">Fixed Offset</option>
+            <option value="baseline">Baseline Reference</option>
+          </select>
+        </label>
+        <div class="formula" id="mod-formula"></div>
+        <label>上体の前傾(+)・後傾(−) [°]（骨盤基準）</label>
+        <div class="row slider-row">
+          <input id="lean-range" type="range" min="-30" max="30" step="1" value="0" />
+          <input id="lean-num" type="number" min="-30" max="30" step="1" value="0" />
+          <button id="lean-reset">Reset</button>
+        </div>
+        <div id="baseline-box">
+          <label>ゲイン（基準まわりの振幅）: <span id="gain-val">1.00</span>
+            <input id="gain-range" type="range" min="0" max="2" step="0.05" value="1" /></label>
+          <label>ベースライン計測時間 [秒]
+            <input id="bl-seconds" type="number" min="1" max="60" step="1" value="5" /></label>
+          <div class="row">
+            <button id="bl-start">ベースライン取得</button>
+            <button id="bl-clear">クリア</button>
+          </div>
+          <div id="bl-state" class="hint" style="color:var(--muted)">未取得</div>
+        </div>
+        <pre id="mod-info"></pre>
       </section>
       <section>
         <h2>関節 <span id="joint-count"></span></h2>

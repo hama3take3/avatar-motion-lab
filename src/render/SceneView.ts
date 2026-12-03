@@ -50,11 +50,12 @@ export class SceneView {
   }
 
   /** Place the camera so a body of the given height (m) fits entirely in the viewport. */
-  setView(view: ViewName, height: number, centerY: number): void {
+  setView(view: ViewName, height: number, centerY: number, extraHalfWidth = 0): void {
     const vFov = THREE.MathUtils.degToRad(this.camera.fov);
     const hFovHalf = Math.atan(Math.tan(vFov / 2) * this.camera.aspect);
-    const half = Math.max(height, 0.5) * 0.65; // margin; arms can extend beyond height/2 laterally
-    const dist = Math.max(half / Math.tan(vFov / 2), half / Math.tan(hFovHalf)) + 0.5;
+    const halfV = Math.max(height, 0.5) * 0.65;                  // margin; arms can extend beyond height/2 laterally
+    const halfH = Math.max(halfV, 0.9 + extraHalfWidth);         // side-by-side needs more width
+    const dist = Math.max(halfV / Math.tan(vFov / 2), halfH / Math.tan(hFovHalf)) + 0.5;
     const dir: Record<ViewName, [number, number, number]> = {
       front: [0, 0, 1], back: [0, 0, -1], left: [1, 0, 0], right: [-1, 0, 0],
       oblique: [0.6, 0.25, 0.75],
