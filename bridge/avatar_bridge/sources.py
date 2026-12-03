@@ -257,6 +257,7 @@ class MocapApiSource(Source):
                     hierarchy = build_hierarchy_from_avatar(avatar, self.sink.on_note)
                     index = {n: i for i, n in enumerate(hierarchy.names)}
                     self.sink.on_hierarchy(hierarchy)
+                    last_pos_state = None  # re-evaluate notes for the new skeleton
                 n = len(hierarchy.names)
                 pos = [0.0] * (3 * n)
                 rot = [0.0, 0.0, 0.0, 1.0] * n
@@ -276,6 +277,8 @@ class MocapApiSource(Source):
                     rot[4 * i:4 * i + 4] = q
                 if (pos_failed, root_failed) != last_pos_state:
                     last_pos_state = (pos_failed, root_failed)
+                    if pos_failed == 0:  # stream positions work, so a missing SDK default position is moot
+                        self.sink.on_note("rest", None)
                     self.sink.on_note("positions", None if pos_failed == 0 else
                         f"get_local_position failed on {pos_failed}/{n} joints"
                         f"{' (including the root)' if root_failed else ''}; those positions are sent as 0. "

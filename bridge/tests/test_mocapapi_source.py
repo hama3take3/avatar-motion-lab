@@ -93,7 +93,7 @@ class MocapApiSourceTests(unittest.TestCase):
 
     def test_frame_conversion_and_coalescing(self):
         FakeApp.batches = 0
-        got = {"frames": [], "hier": [], "arrivals": 0, "opened": 0, "failed": []}
+        got = {"frames": [], "hier": [], "arrivals": 0, "opened": 0, "failed": [], "notes": {"rest": "stale"}}
         done = threading.Event()
 
         def on_frame(f):
@@ -102,7 +102,8 @@ class MocapApiSourceTests(unittest.TestCase):
         sink = Sink(on_hierarchy=got["hier"].append, on_frame=on_frame,
                     on_opened=lambda: got.__setitem__("opened", got["opened"] + 1),
                     on_failed=got["failed"].append,
-                    on_arrivals=lambda n: got.__setitem__("arrivals", got["arrivals"] + n))
+                    on_arrivals=lambda n: got.__setitem__("arrivals", got["arrivals"] + n),
+                    on_note=lambda k, m: got["notes"].__setitem__(k, m))
         src = MocapApiSource(BridgeConfig(), sink, api_module=fake_api())
         src.start()
         self.assertTrue(done.wait(3))
@@ -121,7 +122,8 @@ class MocapApiSourceTests(unittest.TestCase):
         sp = names.index("Spine")
         self.assertEqual(f.pos[3 * sp:3 * sp + 3], [0.0, 10.0, 0.0])      # None/NaN cleaned
         self.assertEqual(f.rot[4 * sp:4 * sp + 4], [0.0, 0.0, 0.0, 1.0])  # zero quat -> identity
-        self.assertGreaterEqual(got["arrivals"], 3)  # all 3 events counted as received
+        self.assertGreaterEqual(got["arrivals"], 3)
+        self.assertIsNone(got["notes"].get("rest"))      # positions fine -> default-position note cleared  # all 3 events counted as received
 
     def test_posture_time_failure_is_nonfatal_silenced_and_not_retried(self):
         import contextlib, io
