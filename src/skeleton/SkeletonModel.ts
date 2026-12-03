@@ -8,7 +8,7 @@ export interface ApplyOptions {
   lockBoneLengths: boolean;
 }
 
-export type RestSource = 'sdk-default' | 'first-frame' | 'none';
+export type RestSource = 'bvh-file' | 'sdk-default' | 'first-frame' | 'none';
 
 /**
  * Pure skeleton math. Keeps no three.js objects so it is testable in Node.
@@ -33,6 +33,7 @@ export class SkeletonModel {
   private tmpQ = [0, 0, 0, 1];
   private restCoords: CoordSettings | null = null;
   private sdkRestRaw: Float32Array | null;
+  private externalSource: RestSource = 'sdk-default';
 
   constructor(readonly names: string[], readonly parents: number[], sdkRest: Float32Array | null = null) {
     this.n = names.length;
@@ -48,6 +49,13 @@ export class SkeletonModel {
     this.rest = null;
     this.restSource = 'none';
     this.restCoords = null;
+  }
+
+  /** Provide rest offsets (SDK units, stream coordinate system) from outside, e.g. a BVH file. */
+  setRestOffsets(raw: Float32Array | null, source: Exclude<RestSource, 'first-frame' | 'none'>): void {
+    this.sdkRestRaw = raw;
+    this.externalSource = source;
+    this.resetRest();
   }
 
   jointIndex(name: string): number {
@@ -92,7 +100,7 @@ export class SkeletonModel {
     for (let i = 0; i < this.n; i++) {
       const par = this.parents[i];
       let lx = this.localPos[3 * i], ly = this.localPos[3 * i + 1], lz = this.localPos[3 * i + 2];
-      if (par >= 0 && o.lockBoneLengths && this.rest) {
+      if (par >= 0 && (o.lockBoneLengths || this.degenerateOffsets) && this.rest) {
         lx = this.rest[3 * i]; ly = this.rest[3 * i + 1]; lz = this.rest[3 * i + 2];
       }
       if (par < 0) {
@@ -145,7 +153,7 @@ export class SkeletonModel {
         r[3 * i] = out.p[0] * s; r[3 * i + 1] = out.p[1] * s; r[3 * i + 2] = out.p[2] * s;
         if (this.parents[i] >= 0) maxLen = Math.max(maxLen, Math.hypot(r[3 * i], r[3 * i + 1], r[3 * i + 2]));
       }
-      if (maxLen > 1e-6) { this.rest = r; this.restSource = 'sdk-default'; usable = true; }
+      if (maxLen > 1e-6) { this.rest = r; this.restSource = this.externalSource; usable = true; }
     }
     if (!usable) {
       this.rest = Float32Array.from(this.localPos);

@@ -77,6 +77,14 @@
       </section>
 
       <section>
+        <h2>骨オフセット（BVHファイル）</h2>
+        <p class="hint" style="color:var(--muted)">ライブ受信で骨の位置が取れない場合に、同じ骨格の .bvh の HIERARCHY(OFFSET) を骨長の基準に使います。</p>
+        <input id="bvh-file" type="file" accept=".bvh,text/plain" />
+        <div class="row"><button id="bvh-clear">解除</button></div>
+        <div id="bvh-state" class="hint" style="color:var(--muted)">未読込</div>
+      </section>
+
+      <section>
         <h2>Presentation</h2>
         <div class="row">
           <button id="btn-present">Presentation (P)</button>

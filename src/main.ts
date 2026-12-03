@@ -6,6 +6,7 @@ import { SceneView, type ViewName } from './render/SceneView';
 import { SkeletonView } from './render/SkeletonView';
 import { type CoordSettings, DEFAULT_COORDS } from './skeleton/coords';
 import { SkeletonModel } from './skeleton/SkeletonModel';
+import { type BvhHierarchy, matchRestToHierarchy, parseBvhHierarchy } from './skeleton/bvh';
 import { axisStatusLabel, type Label, wsStatusLabel } from './ui/labels';
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -38,6 +39,8 @@ let dirty = false;
 let fitted = false;
 let selected = -1;
 let frameError = '';
+let bvhRest: { name: string; h: BvhHierarchy } | null = null;
+let bvhNotes: string[] = [];
 let wsState: WsState = 'closed';
 let wsDetail = '';
 let status: StatusMsg | null = null;
@@ -77,6 +80,7 @@ function setHierarchy(m: HierarchyMsg): void {
   hierarchy = m;
   skelView?.dispose();
   model = new SkeletonModel(m.names, m.parents, m.rest);
+  applyBvhRest();
   skelView = new SkeletonView(model, sceneView.subject);
   skelView.setSubjectOrientation(settings.coords);
   selected = -1; appliedSeq = -1; fitted = false; dirty = true; frameError = '';
@@ -90,6 +94,49 @@ function setHierarchy(m: HierarchyMsg): void {
   });
   $('joint-count').textContent = `(${m.names.length})`;
 }
+
+/** Use BVH-file offsets (if loaded) as the bone-length reference of the current skeleton. */
+function applyBvhRest(): void {
+  bvhNotes = [];
+  const label = $('bvh-state');
+  if (!bvhRest) { label.textContent = '未読込'; return; }
+  if (!model) { label.textContent = `${bvhRest.name}: ${bvhRest.h.names.length}関節（ブリッジ接続後に適用）`; return; }
+  const m = matchRestToHierarchy(bvhRest.h, model.names, model.parents);
+  model.setRestOffsets(m.rest, 'bvh-file');
+  if (m.missing.length) bvhNotes.push(`BVHに無い関節(${m.missing.length}): ${m.missing.slice(0, 8).join(', ')}${m.missing.length > 8 ? ' …' : ''}`);
+  if (m.parentMismatch.length) bvhNotes.push(`親子関係の不一致(${m.parentMismatch.length}): ${m.parentMismatch.slice(0, 3).join('; ')}`);
+  label.textContent = `${bvhRest.name}: ${bvhRest.h.names.length}関節 → ストリーム${model.n}関節に適用` +
+    (bvhNotes.length ? '\n' + bvhNotes.join('\n') : '（全関節一致）');
+  dirty = true; fitted = false;
+}
+const BVH_KEY = 'avatar-motion-lab/bvh-rest/v1';
+try {
+  const raw = localStorage.getItem(BVH_KEY);
+  if (raw) {
+    const p = JSON.parse(raw);
+    bvhRest = { name: p.name, h: { names: p.names, parents: p.parents, offsets: Float32Array.from(p.offsets) } };
+  }
+} catch { /* ignore */ }
+($('bvh-file') as HTMLInputElement).onchange = async (ev) => {
+  const f = (ev.target as HTMLInputElement).files?.[0];
+  if (!f) return;
+  try {
+    const h = parseBvhHierarchy(await f.text());
+    bvhRest = { name: f.name, h };
+    try {
+      localStorage.setItem(BVH_KEY, JSON.stringify({ name: f.name, names: h.names, parents: h.parents, offsets: Array.from(h.offsets) }));
+    } catch { /* storage unavailable: not persisted */ }
+    applyBvhRest();
+  } catch (e) {
+    $('bvh-state').textContent = `読込失敗: ${(e as Error).message}`;
+  }
+};
+$('bvh-clear').onclick = () => {
+  bvhRest = null;
+  try { localStorage.removeItem(BVH_KEY); } catch { /* ignore */ }
+  if (model) { model.setRestOffsets(hierarchy?.rest ?? null, 'sdk-default'); dirty = true; fitted = false; }
+  applyBvhRest();
+};
 
 function select(i: number): void {
   selected = i;
@@ -272,8 +319,10 @@ function paintDebug(): void {
     parts.push(row('骨長ドリフト(ストリーム/基準)', f(model.boneLengthDrift * 1000, 2, ' mm')));
   }
   let msgs = '';
-  if (model?.degenerateOffsets) msgs += '警告: 非ルート関節のローカル位置がほぼ0です。骨オフセットを取得できません（左パネルの「BVH Transformation」を「有効」にして再接続を試し、下記のSDK診断も確認）。 ';
+  if (model?.degenerateOffsets && model.restSource === 'bvh-file') msgs += '情報: ストリームの非ルート位置は0のため、BVHファイルの骨オフセットで骨格を構成しています。 ';
+  else if (model?.degenerateOffsets) msgs += '警告: 非ルート関節のローカル位置がほぼ0で、骨オフセットを取得できません。左パネル「骨オフセット（BVHファイル）」で同じ骨格の .bvh を読み込んでください。 ';
   for (const n of status?.notes ?? []) msgs += `SDK診断: ${n} `;
+  for (const n of bvhNotes) msgs += `BVH: ${n} `;
   if (frameError) msgs += `フレームエラー: ${frameError} `;
   if (parseErrors) msgs += `プロトコルエラー ${parseErrors}件 `;
   if (bridgeErrors.length) msgs += `ブリッジ: ${bridgeErrors[bridgeErrors.length - 1]} `;
@@ -299,5 +348,6 @@ function paintSelected(): void {
 }
 setInterval(paintDebug, 250);
 
+applyBvhRest();
 paintStatus();
 client.connect(settings.wsUrl);

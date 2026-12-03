@@ -35,6 +35,7 @@ button:hover { background: #343d50; }
 pre { margin: 0; font: 12px/1.4 ui-monospace, Consolas, monospace; white-space: pre-wrap; color: var(--fg); }
 #debug { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 2px 14px; font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
 #debug .k { color: var(--muted); } #debug .wide { grid-column: 1 / -1; color: var(--warn); }
+#bvh-state { white-space: pre-wrap; }
 .ok-t { color: var(--ok); } .warn-t { color: var(--warn); } .bad-t { color: var(--bad); }
 
 /* Presentation mode: only the viewport remains (subject-facing display). */
