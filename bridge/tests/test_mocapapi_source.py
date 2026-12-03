@@ -81,7 +81,7 @@ def fake_api():
     return types.SimpleNamespace(
         MCPApplication=FakeApp, MCPSettings=FakeSettings, MCPAvatar=FakeAvatar,
         MCPEventType=types.SimpleNamespace(AvatarUpdated="AvatarUpdated"),
-        MCPBvhRotation=types.SimpleNamespace(XYZ="XYZ"))
+        MCPBvhRotation=types.SimpleNamespace(XYZ="XYZ", YXZ="YXZ"))
 
 
 class MocapApiSourceTests(unittest.TestCase):

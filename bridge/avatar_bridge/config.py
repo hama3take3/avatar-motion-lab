@@ -23,7 +23,7 @@ class BridgeConfig:
     transport: str = "udp"
     axis_ip: str = "127.0.0.1"
     axis_port: int = 7012
-    bvh_rotation: str = "XYZ"
+    bvh_rotation: str = "YXZ"
     bvh_transformation: str = "default"
     stall_ms: int = 1000
     no_data_hint_ms: int = 3000

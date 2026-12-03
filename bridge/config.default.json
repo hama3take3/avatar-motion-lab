@@ -5,7 +5,7 @@
   "transport": "udp",
   "axis_ip": "127.0.0.1",
   "axis_port": 7012,
-  "bvh_rotation": "XYZ",
+  "bvh_rotation": "YXZ",
   "bvh_transformation": "default",
   "stall_ms": 1000,
   "no_data_hint_ms": 3000,

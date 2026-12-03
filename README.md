@@ -2,8 +2,8 @@
 
 Noitom **Perception Neuron Studio** + **Axis Studio** の IMU モーションキャプチャを、実験用 Windows PC 内だけで（クラウド不使用）ブラウザの Three.js にリアルタイム表示するシステムです。HCI／運動学習の研究用途で、将来的に動作改変・Mixamo アバター表示（Phase 2/3）へ拡張します。
 
-> **現在のステータス: Phase 1（骨格可視化のみ）。実機（Axis Studio）との通信は未検証です。**
-> 開発環境に実機が無いため、実機データでの動作確認は完了していません（下記「未確認事項」参照）。動作改変・FBX インポートは未実装です。
+> **現在のステータス: Phase 1（骨格可視化のみ）。実機（Axis Studio）での基本動作を確認済み。**
+> 確認済み範囲は Axis Studio の **BVH-Edit（サンプルモーション再生）** です（下記「実機確認済み」）。センサー装着のライブ計測（BVH-Capture）・トレッドミル実験での確認はまだです。動作改変・FBX インポートは未実装です。
 
 ## 構成
 
@@ -36,6 +36,20 @@ docs/                   RESEARCH.md / PROTOCOL.md
 vendor/                 （git管理外）Noitom MocapApi をクローンする場所
 ```
 
+## 実機確認済み（BVH-Edit サンプル再生、Axis Studio + MocapApi）
+
+| 項目 | 結果 |
+|---|---|
+| 受信 | 実機データ受信中、59関節、約150fps |
+| 動作条件 | Axis Studio: Frame Format=Binary / **Displacement オン** / Rotation=YXZ / Coordinate system=OPT / UDP。ブリッジ: `bvh_rotation`=**YXZ**（Axis Studio の Rotation と一致させる） |
+| 姿勢・座標系 | 動きは自然、直立。**既定の入力座標系（Y up・右手系・cm・Yaw 0°）のまま左右・向きが正しい** |
+| 骨オフセット | ストリームの位置から取得（基準=`first-frame`、骨長ドリフト 0.00 mm）。Displacement オフだと非ルート位置が届かない |
+| Root Lock | 正常 |
+| 推定身長 | 1.30〜1.60 m で変動（上下方向の extent。動作で変わる） |
+| ソフト内部遅延 | ブリッジ→ブラウザ 平均0.6 ms / 最大10 ms、受信→描画 平均4.0 ms / 最大14.3 ms。描画FPS 60（ディスプレイ周期）、受信は約150fps（最新フレームのみ描画） |
+
+> 上記は**ソフトウェア内部**の遅延で、センサー→画面のエンドツーエンド遅延ではありません。
+
 ## Windows セットアップ
 
 前提: Windows 10/11、**64bit** Python 3.10+（PATH に追加）、Node.js 20+、Git。
@@ -63,9 +77,9 @@ SDK 同梱ドキュメント（`demo/demo-py/README.md`）で確認できた範�
 **実機の画面（BVH - Edit、Axis Studio）で確認できた項目**（ユーザー提供のスクリーンショットによる）:
 Frame Format = Binary（Use old header format オフ）／Sync = GenLock／Skeleton = Mixamo／BVH Format: Rotation = YXZ, **Displacement（既定オフ）**／Coordinate system = OPT／Protocol = UDP／Local Address 127.0.0.1:7001／Destination Address 255.255.255.255:7012。
 
-- **Displacement がオフだと非ルート関節の位置が届かない**（骨格が潰れる）可能性が高い。実機でオンにして確認する（SDK 資料に明記は無く、推測）。
-- **BVH回転順序**（アプリ左パネル）は Axis Studio の Rotation（上記では YXZ）に合わせる。SDK サンプル由来の既定 XYZ のままだと、SDK がオイラー角を誤って解釈して姿勢が歪む可能性がある（推測）。
-- Coordinate system「OPT」の意味（軸・手系）は未確認。実機確認手順で補正する。
+- **Displacement をオン**にする。オフだと非ルート関節の位置が届かず骨格が潰れる（実機で確認。SDK 資料には明記なし）。
+- **BVH回転順序**（アプリ左パネル／`bridge/config`）は Axis Studio の Rotation に合わせる（既定は YXZ に変更済み。実機で YXZ で自然に動作）。
+- Coordinate system「OPT」の軸・手系の定義は公式資料では未確認だが、既定の入力座標系設定で実機の向き・左右が正しいことを確認済み。
 
 > ポート 7012 は SDK **サンプル**の既定値で、Axis Studio の公式既定値ではありません。画面上のポート番号に合わせて、アプリ左パネル（または `bridge/config.local.json`）の値を変更してください。
 
@@ -124,8 +138,8 @@ npm run test:bridge    # ブリッジ(Python) のテスト
 
 ## 未確認事項・既知の問題
 
-- 実機（Axis Studio / MocapApi.dll）との通信・データ内容は**未検証**。
-- Axis Studio の座標系・単位・回転の既定値・ポート・設定画面の項目名は未確認（[docs/RESEARCH.md](docs/RESEARCH.md)）。座標系は UI の設定で補正する設計で、既定値（Y up / 右手系 / cm）は**仮置き**。
+- **未確認**: センサー装着のライブ計測（BVH-Capture）、トレッドミル走行での長時間安定性・CPU 使用率、TCP 受信、Axis Studio の Coordinate system が OPT 以外のときの座標系、指関節の動き。
+- 座標系の既定値（Y up / 右手系 / cm）は、**Axis Studio の Coordinate system=OPT・Rotation=YXZ の BVH-Edit で正しいことを実機確認済み**（[docs/RESEARCH.md](docs/RESEARCH.md) の公式資料上は未確認のまま）。他の設定では UI で補正が必要な可能性。
 - `vendor/` の SDK のライセンス未確認（再配布不可として扱う）。公式 Python ラッパーの `MCPSettings.set_tcp`、`get_default_local_position` の実在は未確認（無い場合は TCP 不可／初回フレーム基準に自動フォールバック）。
 - **実機ログで確認: `get_avatar_posture_time err: 12`**。12 = `NoneMessage`（SDK ヘッダの `Error_NoneMessage`）。公式ラッパーはこの関数を呼ぶたびに（成功時も）この行を print し、失敗時は例外を投げる。ブリッジは例外を捕捉して「SDK姿勢時刻」を `-` 表示にし、3回連続で失敗したら以後は呼ばず、ラッパーの出力も抑止する（フレーム自体には影響しない）。この関数が `NoneMessage` を返す条件は SDK 資料に記載がなく未確認。
 - **実機（BVH Edit・サンプルモーション再生）での結果**: 受信中・約150fps・59関節。ただし **非ルート関節の `get_local_position` が 58/59 関節で失敗**し、`get_default_local_position` も `NotSupported`。BVH Transformation を「有効」「無効」にしても変化なし（この設定は無関係と見られる）。つまりこのストリーム/SDK からは骨オフセットを取得できていない。BVH Capture（ライブ）モードで同じか、およびルート以外の位置が取れる条件は未確認。
