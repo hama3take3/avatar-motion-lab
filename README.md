@@ -60,6 +60,13 @@ SDK 同梱ドキュメント（`demo/demo-py/README.md`）で確認できた範�
 4. データ種別は SDK ドキュメントの記述では「BVH-Capture」（テスト用）を選択。
 5. Windows ファイアウォールが `python.exe` の UDP 受信をブロックしている場合は許可する。
 
+**実機の画面（BVH - Edit、Axis Studio）で確認できた項目**（ユーザー提供のスクリーンショットによる）:
+Frame Format = Binary（Use old header format オフ）／Sync = GenLock／Skeleton = Mixamo／BVH Format: Rotation = YXZ, **Displacement（既定オフ）**／Coordinate system = OPT／Protocol = UDP／Local Address 127.0.0.1:7001／Destination Address 255.255.255.255:7012。
+
+- **Displacement がオフだと非ルート関節の位置が届かない**（骨格が潰れる）可能性が高い。実機でオンにして確認する（SDK 資料に明記は無く、推測）。
+- **BVH回転順序**（アプリ左パネル）は Axis Studio の Rotation（上記では YXZ）に合わせる。SDK サンプル由来の既定 XYZ のままだと、SDK がオイラー角を誤って解釈して姿勢が歪む可能性がある（推測）。
+- Coordinate system「OPT」の意味（軸・手系）は未確認。実機確認手順で補正する。
+
 > ポート 7012 は SDK **サンプル**の既定値で、Axis Studio の公式既定値ではありません。画面上のポート番号に合わせて、アプリ左パネル（または `bridge/config.local.json`）の値を変更してください。
 
 ## 起動
