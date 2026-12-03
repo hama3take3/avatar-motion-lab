@@ -43,6 +43,15 @@ class FakeAvatar:
     def get_avatar_posture_time(self): return (1, 2, 3, 4)
 
 
+class NoPostureAvatar(FakeAvatar):
+    calls = 0
+
+    def get_avatar_posture_time(self):
+        NoPostureAvatar.calls += 1
+        print("get_avatar_posture_time err: 12")  # what the real wrapper does
+        raise RuntimeError("Can not get avatar posture time: NoneMessage")
+
+
 class FakeApp:
     batches = 0
 
@@ -110,6 +119,27 @@ class MocapApiSourceTests(unittest.TestCase):
         self.assertEqual(f.pos[3 * sp:3 * sp + 3], [0.0, 10.0, 0.0])      # None/NaN cleaned
         self.assertEqual(f.rot[4 * sp:4 * sp + 4], [0.0, 0.0, 0.0, 1.0])  # zero quat -> identity
         self.assertGreaterEqual(got["arrivals"], 3)  # all 3 events counted as received
+
+    def test_posture_time_failure_is_nonfatal_silenced_and_not_retried(self):
+        import contextlib, io
+        FakeApp.batches = 0
+        NoPostureAvatar.calls = 0
+        frames = []
+        api = fake_api()
+        api.MCPAvatar = NoPostureAvatar
+        sink = Sink(lambda h: None, frames.append, lambda: None, lambda m: self.fail(m), lambda n: None)
+        src = MocapApiSource(BridgeConfig(), sink, api_module=api)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            src.start()
+            deadline = time.time() + 3
+            while len(frames) < 8 and time.time() < deadline:
+                time.sleep(0.01)
+            src.stop()
+        self.assertGreaterEqual(len(frames), 8)
+        self.assertTrue(all(f.posture_time is None for f in frames))
+        self.assertEqual(NoPostureAvatar.calls, MocapApiSource.POSTURE_MAX_FAILS)  # stops asking
+        self.assertNotIn("get_avatar_posture_time err", out.getvalue())          # wrapper spam suppressed
 
     def test_failure_is_reported(self):
         failed = []

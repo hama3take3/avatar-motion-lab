@@ -8,6 +8,8 @@ Callbacks (all called from the source thread):
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import math
 import os
 import sys
@@ -196,6 +198,7 @@ def build_hierarchy_from_avatar(avatar) -> Hierarchy:
 
 
 class MocapApiSource(Source):
+    POSTURE_MAX_FAILS = 3
     POLL_SLEEP_S = 0.001  # ~1 ms on Python>=3.11/Windows; avoids pegging a CPU core
 
     def __init__(self, cfg: BridgeConfig, sink: Sink, api_module=None):
@@ -220,6 +223,7 @@ class MocapApiSource(Source):
         hierarchy: Hierarchy | None = None
         index: dict[str, int] = {}
         seq = 0
+        posture_fail = 0  # SDK posture time is optional: stop asking after repeated failures
         try:
             while not self._stop.is_set():
                 events = app.poll_next_event()
@@ -253,10 +257,18 @@ class MocapApiSource(Source):
                         q = [0.0, 0.0, 0.0, 1.0]
                     rot[4 * i:4 * i + 4] = q
                 posture = None
-                try:
-                    posture = [int(v) for v in avatar.get_avatar_posture_time()]
-                except Exception:
-                    pass
+                if posture_fail < self.POSTURE_MAX_FAILS:
+                    try:
+                        # The wrapper print()s "get_avatar_posture_time err: N" on EVERY call,
+                        # even on success; at 60+ Hz that console spam adds latency on Windows.
+                        with contextlib.redirect_stdout(io.StringIO()):
+                            posture = [int(v) for v in avatar.get_avatar_posture_time()]
+                        posture_fail = 0
+                    except Exception as e:
+                        posture_fail += 1
+                        if posture_fail == self.POSTURE_MAX_FAILS:
+                            print(f"[bridge] SDK posture time unavailable ({e}); not requesting it "
+                                  "anymore (frames are unaffected).", flush=True)
                 self.sink.on_frame(Frame(seq=seq, t_bridge_ms=time.time() * 1000.0, pos=pos,
                                          rot=rot, posture_time=posture, source="mocapapi"))
                 seq += 1
