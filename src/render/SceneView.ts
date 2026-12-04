@@ -31,6 +31,11 @@ export class SceneView {
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = false; // damping adds perceived lag
     this.controls.target.set(0, 0.9, 0);
+    // keep Manual mode inside the range the camera rig can represent (no jump when switching modes)
+    this.controls.minDistance = 0.5;
+    this.controls.maxDistance = 10;
+    this.controls.minPolarAngle = THREE.MathUtils.degToRad(10);  // elevation +80 deg
+    this.controls.maxPolarAngle = THREE.MathUtils.degToRad(100); // elevation -10 deg
     this.ro = new ResizeObserver(() => this.resize());
     this.ro.observe(container);
     this.resize();
@@ -65,6 +70,14 @@ export class SceneView {
     this.camera.position.copy(d.multiplyScalar(dist)).add(this.controls.target);
     this.camera.up.set(0, 1, 0);
     this.controls.update();
+  }
+
+  /** Set the camera from the camera rig (Auto / Fixed). OrbitControls must be disabled meanwhile. */
+  applyPose(pos: [number, number, number], target: [number, number, number]): void {
+    this.camera.position.set(pos[0], pos[1], pos[2]);
+    this.controls.target.set(target[0], target[1], target[2]);
+    this.camera.up.set(0, 1, 0);
+    this.camera.lookAt(this.controls.target);
   }
 
   render(): void {

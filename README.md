@@ -1,10 +1,11 @@
-# Avatar Motion Lab — Phase 1〜2: 骨格可視化・リアルタイム動作改変
+# Avatar Motion Lab — Phase 1〜2.5: 骨格可視化・リアルタイム動作改変・自動周回カメラ
 
 Noitom **Perception Neuron Studio** + **Axis Studio** の IMU モーションキャプチャを、実験用 Windows PC 内だけで（クラウド不使用）ブラウザの Three.js にリアルタイム表示するシステムです。HCI／運動学習の研究用途で、将来的に動作改変・Mixamo アバター表示（Phase 2/3）へ拡張します。
 
 > **現在のステータス**
 > - **Phase 1（骨格可視化）**: 実機（Axis Studio BVH-Edit サンプル再生）で確認済み。
 > - **Phase 2（リアルタイム動作改変: 体幹前傾）**: 実装・自動テスト済み。**実機では未確認**（下記「Phase 2」の確認手順）。
+> - **Phase 2.5（Automatic Orbit Camera）**: 実装・自動テスト済み（ヘッドレス Chromium＋シミュレーション）。**実機・実ディスプレイでは未確認**。
 > - Phase 3（Mixamo FBX アバター）: 未着手。
 
 ## 構成
@@ -30,6 +31,7 @@ src/
   net/                  WebSocket クライアント（自動再接続）
   skeleton/             座標系変換・FK・Root Lock・骨長維持（three 非依存の純粋計算）
   render/               layout（表示モード配置）, SceneView（カメラ/グリッド/視点）, SkeletonView（球+円柱, Instanced）
+  camera/               Phase 2.5: rig（周回・固定視点の純粋ロジック）, controller（OrbitControls との排他制御）
   motion/               Phase 2: pipeline（入力→改変→出力）, trunk（体幹前傾）, baseline, record（研究用記録構造）, math
   ui/ debug/            状態ラベル、FPS・遅延統計、右パネル（motionPanel）
   main.ts               アプリ組み立て・UI
@@ -161,6 +163,34 @@ Original Motion Only / Modified Motion Only / Side-by-Side Comparison / Overlay 
 7. 遅延表示（受信→描画）が Phase 1 から悪化していないか、描画FPSを確認。
 8. トレッドミル前のディスプレイで Presentation Mode / フルスクリーンでの見え方を確認。
 
+## Phase 2.5: Automatic Orbit Camera
+
+左パネル「Camera Control」。**カメラだけ**を動かし、アバター（身体座標系・動作改変の方向）は回転しません。モーションデータ処理とは独立（`src/camera/`、描画ループ内で `requestAnimationFrame` の時刻差 dt から更新）。
+
+| モード | 内容 |
+|---|---|
+| **Auto Orbit**（既定） | 一定角速度で周回。Orbit Speed 1〜60 °/s（1刻み、既定 12 °/s＝30秒/周）、時計回り／反時計回り、Pause／Resume（停止した角度から再開）。現在の角速度と一周の所要時間を表示。速度変更は角度を保ったまま角速度のみ変更。dt 方式でフレームレート非依存（タブ非表示後の巨大 dt は 0.25 s に制限）。 |
+| **Fixed View** | プリセット 8 方向（Front 0° / Front Right 45° / Right 90° / Back Right 135° / Back 180° / Back Left 225° / Left 270° / Front Left 315°）は**最短経路で滑らかに**移動。View Angle スライダー（0〜360°）で任意角度（ドラッグ中は即時追従）。 |
+| **Manual** | 従来どおり OrbitControls（左ドラッグ回転・ホイール拡縮・右ドラッグ平行移動）。 |
+
+- 方位角の定義: 0°＝被験者の正面（+Z 側）、90°＝被験者の**右**側、180°＝背面、270°＝被験者の左側。角度が増える向き＝上から見て時計回り。
+- 共通設定（Auto / Fixed）: Camera Distance、Camera Elevation（仰角）、Look-at Height、Reset Camera（距離・仰角・注視高さ・中心を既定に戻す。現在の角度・速度・方向は維持）。Manual では Reset Camera は距離・仰角・注視高さを既定に戻し、現在の方位角は維持。
+- 周回中心・注視点は**固定**（床面の原点、高さは全身の中央）。計測した骨盤・上体の動きには追従せず、フレーム毎に再計算もしない。Root Lock OFF で骨盤が水平移動する場合、アバターは固定カメラ中心に対して動く（Root Lock ON なら中心に留まる）。既定の距離・注視高さは、初回フレーム／表示モード・座標系変更時の身長と配置（Side-by-Side は幅を加味）から 1 回だけ算出。
+- モード切替で視点は飛ばない（Manual→Auto/Fixed は OrbitControls の現在位置・注視点から方位・距離・仰角を引き継ぐ。OrbitControls は Auto/Fixed 中は無効化し、同時に両方がカメラを動かすことはない）。
+- 既存の視点ボタン（正面/背面/左側面/右側面/斜め前方）: Manual では従来どおり。Auto/Fixed では Fixed View の該当方位へ移動。「全身を収める」は Auto/Fixed では Reset Camera 相当。
+- **キー O**: 周回の一時停止/再開（Presentation Mode でもパネル非表示のまま操作可）。Presentation Mode・フルスクリーン中も周回は継続。
+- Phase 3 の FBX アバターでも同じ `CameraRig` / `CameraController` を使える（カメラは被写体の種類に依存しない）。
+- 変更した既存挙動: Manual の OrbitControls に範囲制限を追加（距離 0.5〜10 m、仰角 −10〜+80°）。Auto/Fixed と相互に引き継ぐため。
+- 設定の保存: モード・速度・方向（一時停止状態と距離などは保存しない）。
+
+### Phase 2.5 実機確認手順
+1. 起動直後（データ受信前でも）カメラが周回し、受信後もアバターを中心に周回すること。360° の境目で途切れないこと。
+2. Orbit Speed を動かして速度が即時に変わり、視点が飛ばないこと。方向切替、Pause/Resume（O キー）。
+3. Fixed View のプリセット各方向（特に 315°→45° が 0° 経由の最短経路で動くこと）と View Angle スライダー。
+4. 走行（または再生）中、周回しても動作改変（体幹前傾）の向きが身体基準のまま変わらないこと。Side-by-Side / Overlay で両スケルトンが画面内に収まること。
+5. Manual でマウス操作できること、Manual⇄Auto 切替で視点が飛ばないこと。
+6. Presentation Mode（P）とフルスクリーン（F）中の周回。トレッドミル前ディスプレイでの見え方（距離・仰角・注視高さを調整）。
+
 ## テスト・ビルド
 
 ```powershell
@@ -184,4 +214,5 @@ npm run test:bridge    # ブリッジ(Python) のテスト
 - 指関節は PN Studio の構成によっては静止（単位クォータニオン）の可能性。
 - **Phase 2 未確認**: 実機でのすべて（前傾方向の正負、59関節骨格でのリグ解決、ライブ計測中の baseline 取得、トレッドミル上の見え方）。ヘッドレス Chromium＋シミュレーションでのみ動作確認。実機の関節名が想定（Hips/UpLeg/Spine系/Neck）と異なる場合、リグが解決できず改変は無効になる（画面にエラー表示）。
 - 改変は骨格（FK）のみ。足の接地補正・慣性は考慮しない（体幹前傾で足位置は動かない）。offset/gain は再読み込みで 0/1 に戻る（表示モード・モード・取得秒数は保存）。
+- **Phase 2.5 未確認**: 実機データ・実ディスプレイでの見え方。Side-by-Side は真横（90°/270°付近）から見ると 2 体が奥行き方向に重なる（配置が X 方向のため。周回中の自然な見え方）。
 - データ記録の保存、FBX/アバター、リターゲティングは範囲外（Phase 3 以降／未実装）。

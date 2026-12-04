@@ -54,3 +54,11 @@ body.presentation #banner { opacity: .85; }
 input[type=range] { width: 100%; accent-color: #ff5fa8; }
 #baseline-box[hidden] { display: none; }
 #mod-info { margin-top: 6px; color: var(--muted); }
+
+/* Phase 2.5: camera control */
+#cam-panel label b { color: var(--fg); font-weight: 600; margin-left: 4px; }
+#cam-panel .row select { margin-top: 0; }
+#cam-panel .hint { color: var(--muted); }
+#cam-presets button { flex: 1 0 30%; padding: 4px 2px; }
+#cam-presets button.on { background: #5a3c07; border-color: #b9770e; }
+#cam-az-row { font-family: ui-monospace, Consolas, monospace; }

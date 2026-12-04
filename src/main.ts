@@ -7,6 +7,9 @@ import { SkeletonView } from './render/SkeletonView';
 import { type DisplayMode, layoutFor } from './render/layout';
 import { type ModInfo, type ModMode, MotionPipeline } from './motion/pipeline';
 import { initMotionPanel } from './ui/motionPanel';
+import { CameraController } from './camera/controller';
+import { defaultFraming } from './camera/rig';
+import { DEFAULT_CAMERA_STATE, initCameraPanel, type CameraPanelState } from './ui/cameraPanel';
 import { type CoordSettings, DEFAULT_COORDS } from './skeleton/coords';
 import { SkeletonModel } from './skeleton/SkeletonModel';
 import { type BvhHierarchy, matchRestToHierarchy, parseBvhHierarchy } from './skeleton/bvh';
@@ -19,24 +22,28 @@ interface Settings {
   wsUrl: string; rootLock: boolean; boneLock: boolean; grid: boolean; axes: boolean; coords: CoordSettings;
   /** persisted motion-panel choices (offset / gain are deliberately NOT persisted: always start at 0 / 1) */
   mod: { display: DisplayMode; mode: ModMode; seconds: number };
+  /** persisted camera choices (mode / orbit speed / direction; paused and framing are not) */
+  camera: CameraPanelState;
 }
 const STORE_KEY = 'avatar-motion-lab/settings/v1';
 const defaults: Settings = {
   wsUrl: 'ws://127.0.0.1:8765', rootLock: false, boneLock: true, grid: true, axes: true, coords: { ...DEFAULT_COORDS },
   mod: { display: 'original', mode: 'fixed', seconds: 5 },
+  camera: { ...DEFAULT_CAMERA_STATE },
 };
 function loadSettings(): Settings {
   try {
     const raw = localStorage.getItem(STORE_KEY);
-    if (raw) { const p = JSON.parse(raw); return { ...defaults, ...p, coords: { ...DEFAULT_COORDS, ...p.coords }, mod: { ...defaults.mod, ...p.mod } }; }
+    if (raw) { const p = JSON.parse(raw); return { ...defaults, ...p, coords: { ...DEFAULT_COORDS, ...p.coords }, mod: { ...defaults.mod, ...p.mod }, camera: { ...defaults.camera, ...p.camera } }; }
   } catch { /* storage unavailable: use defaults */ }
-  return { ...defaults, coords: { ...DEFAULT_COORDS }, mod: { ...defaults.mod } };
+  return { ...defaults, coords: { ...DEFAULT_COORDS }, mod: { ...defaults.mod }, camera: { ...defaults.camera } };
 }
 const settings = loadSettings();
 const saveSettings = () => { try { localStorage.setItem(STORE_KEY, JSON.stringify(settings)); } catch { /* ignore */ } };
 
 // ---------------------------------------------------------------- application state
 const sceneView = new SceneView($('viewport'));
+const cameraCtl = new CameraController(sceneView);
 let model: SkeletonModel | null = null;
 let viewOrig: SkeletonView | null = null;
 let viewMod: SkeletonView | null = null;
@@ -175,7 +182,13 @@ function fitView(view: ViewName = 'front'): void {
   if (!model) return;
   const e = model.extent(settings.coords.upAxis);
   const h = Math.max(0.5, e.max - e.min);
-  sceneView.setView(view, h, (e.min + e.max) / 2, layoutFor(displayMode).extraHalfWidth);
+  const centerY = (e.min + e.max) / 2;
+  const extra = layoutFor(displayMode).extraHalfWidth;
+  // Camera framing defaults (whole body / both bodies in view). Measured once per fit, NOT per frame,
+  // so the orbit centre and look-at never follow the pelvis or upper-body motion.
+  cameraCtl.rig.setDefaults(defaultFraming(h, centerY, extra, sceneView.camera.fov, sceneView.camera.aspect));
+  if (cameraCtl.mode === 'manual') sceneView.setView(view, h, centerY, extra);
+  else cameraCtl.applyRig();
 }
 
 function loop(now: number): void {
@@ -206,6 +219,8 @@ function loop(now: number): void {
     dirty = false;
     $('empty').hidden = true;
   }
+  cameraCtl.tick(now);   // camera only: independent of the motion data / pipeline above
+  cameraPanel.paint(now);
   sceneView.render();
 }
 requestAnimationFrame(loop);
@@ -272,10 +287,21 @@ bind('opt-bonelock', () => settings.boneLock, (v) => { settings.boneLock = v; })
 bind('opt-grid', () => settings.grid, (v) => { settings.grid = v; });
 bind('opt-axes', () => settings.axes, (v) => { settings.axes = v; });
 applyHelpers();
+// Existing view buttons: in Manual mode they place the OrbitControls camera as before; in the other
+// modes they select the matching fixed azimuth (smooth move), so they stay useful everywhere.
+const VIEW_AZIMUTH: Record<ViewName, number> = { front: 0, right: 90, back: 180, left: 270, oblique: 321 };
 document.querySelectorAll<HTMLButtonElement>('button[data-view]').forEach((b) => {
-  b.onclick = () => fitView(b.dataset.view as ViewName);
+  b.onclick = () => {
+    const v = b.dataset.view as ViewName;
+    if (cameraCtl.mode === 'manual') { fitView(v); return; }
+    cameraPanelSetMode('fixed');
+    cameraCtl.rig.moveTo(VIEW_AZIMUTH[v]);
+  };
 });
-$('view-fit').onclick = () => fitView('front');
+$('view-fit').onclick = () => {
+  if (cameraCtl.mode === 'manual') fitView('front');
+  else { cameraCtl.rig.resetFraming(); cameraCtl.applyRig(); }
+};
 
 const coordInputs: [string, (v: string) => void, string][] = [
   ['co-up', (v) => { settings.coords.upAxis = v as 'y' | 'z'; }, settings.coords.upAxis],
@@ -300,6 +326,13 @@ const motionPanel = initMotionPanel(pipeline.trunk, { display: settings.mod.disp
   onPersist(p) { settings.mod = { ...p }; saveSettings(); },
 });
 
+// ---------------------------------------------------------------- UI: camera control (Phase 2.5)
+const cameraPanel = initCameraPanel(cameraCtl, settings.camera, (c) => { settings.camera = { ...c }; saveSettings(); });
+function cameraPanelSetMode(m: 'auto' | 'fixed' | 'manual'): void {
+  const sel = $('cam-mode') as HTMLSelectElement;
+  sel.value = m; sel.dispatchEvent(new Event('change'));
+}
+
 // ---------------------------------------------------------------- UI: presentation / fullscreen
 const togglePresentation = () => { document.body.classList.toggle('presentation'); requestAnimationFrame(() => sceneView.resize()); };
 const toggleFullscreen = () => {
@@ -313,6 +346,7 @@ window.addEventListener('keydown', (e) => {
   if (t.tagName === 'INPUT' || t.tagName === 'SELECT') return;
   if (e.key === 'p' || e.key === 'P') togglePresentation();
   else if (e.key === 'f' || e.key === 'F') toggleFullscreen();
+  else if (e.key === 'o' || e.key === 'O') cameraPanel.toggleKey();
   else if (e.key === 'Escape' && document.body.classList.contains('presentation')) togglePresentation();
 });
 document.addEventListener('fullscreenchange', () => requestAnimationFrame(() => sceneView.resize()));
