@@ -189,3 +189,45 @@ describe('CameraRig modes and framing', () => {
     expect(narrow.distance).toBeGreaterThan(side.distance);
   });
 });
+
+describe('CameraRig shared between windows (snapshot / restore / advanceTo)', () => {
+  const T0 = 1_800_000_000_000;
+  it('two rigs with different frame rates agree on the azimuth at the same time', () => {
+    const hub = new CameraRig(); hub.setSpeed(30); hub.advanceTo(T0);
+    const remote = new CameraRig(); remote.restore(hub.snapshot());
+    // hub renders at 144 Hz, the other window at 59 Hz with jitter
+    let th = T0, tr = T0;
+    const END = T0 + 12_345;
+    while (th < END) { th = Math.min(END, th + 1000 / 144); hub.advanceTo(th); }
+    while (tr < END) { tr = Math.min(END, tr + 1000 / 59 + (Math.sin(tr) > 0 ? 3 : -3)); remote.advanceTo(tr); }
+    expect(shortestDelta(hub.azimuthDeg, remote.azimuthDeg)).toBeCloseTo(0, 6);
+    expect(hub.azimuthDeg).toBeCloseTo(wrap360(30 * 12.345), 6);
+  });
+  it('a window that joins late restores the exact current state', () => {
+    const hub = new CameraRig(); hub.advanceTo(T0); hub.setSpeed(20); hub.direction = 'ccw';
+    for (let t = T0; t < T0 + 7000; t += 16) hub.advanceTo(t);
+    const snap = JSON.parse(JSON.stringify(hub.snapshot())); // as sent over BroadcastChannel
+    const late = new CameraRig(); late.restore(snap);
+    late.advanceTo(T0 + 9000); hub.advanceTo(T0 + 9000);
+    expect(shortestDelta(hub.azimuthDeg, late.azimuthDeg)).toBeCloseTo(0, 6);
+    expect(late.direction).toBe('ccw'); expect(late.speedDegPerSec).toBe(20);
+  });
+  it('pause and the preset animation are reproduced too (mid-animation snapshot)', () => {
+    const hub = new CameraRig(); hub.setMode('fixed'); hub.advanceTo(T0); hub.moveTo(180);
+    hub.advanceTo(T0 + 300);
+    const other = new CameraRig(); other.restore(hub.snapshot());
+    hub.advanceTo(T0 + 2000); other.advanceTo(T0 + 2000);
+    expect(hub.azimuthDeg).toBe(180); expect(other.azimuthDeg).toBe(180);
+    const p = new CameraRig(); p.advanceTo(T0); p.togglePause(); const q = new CameraRig(); q.restore(p.snapshot());
+    q.advanceTo(T0 + 5000); expect(q.azimuthDeg).toBe(0); expect(q.paused).toBe(true);
+  });
+  it('step() is exact (no clamp) and never goes backwards in time', () => {
+    const r = new CameraRig(); r.step(30); expect(r.azimuthDeg).toBeCloseTo(0, 6); // 12 deg/s * 30 s = 360
+    r.advanceTo(T0); r.advanceTo(T0 - 500); r.advanceTo(T0 + 1000); expect(r.azimuthDeg).toBeCloseTo(12, 6);
+  });
+  it('an animation that ends inside a step continues orbiting with the leftover time', () => {
+    const r = new CameraRig(); r.moveTo(90); r.step(0.35 + 1); // dur = max(0.35, 90/150)=0.6 s
+    expect(r.moving).toBe(false);
+    expect(r.azimuthDeg).toBeCloseTo(90 + 12 * (1.35 - 0.6), 6); // auto mode: 0.75 s of orbiting after the 0.6 s move
+  });
+});

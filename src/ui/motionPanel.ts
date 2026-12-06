@@ -16,6 +16,8 @@ export interface PanelHooks {
   onParams(): void;
   /** persistable state changed */
   onPersist(state: PanelState): void;
+  /** the Modification Enabled switch changed */
+  onEnabled?(enabled: boolean): void;
 }
 
 export interface MotionPanel {
@@ -51,6 +53,9 @@ export function initMotionPanel(pipeline: TrunkLeanModifier, init: PanelState, h
   };
   const persist = () => hooks.onPersist({ ...state });
 
+  const enabled = $('mod-enabled') as HTMLInputElement;
+  enabled.checked = pipeline.enabled;
+  enabled.onchange = () => { pipeline.enabled = enabled.checked; hooks.onEnabled?.(enabled.checked); hooks.onParams(); };
   display.value = state.display;
   mode.value = state.mode;
   seconds.value = String(state.seconds);

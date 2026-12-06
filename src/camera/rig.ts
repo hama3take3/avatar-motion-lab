@@ -47,6 +47,14 @@ export interface CameraDefaults {
   lookAtHeight: number;
 }
 
+export interface RigSnapshot {
+  mode: CameraMode; azimuthDeg: number; speedDegPerSec: number; direction: OrbitDirection; paused: boolean;
+  distance: number; elevationDeg: number; lookAtHeight: number; centerX: number; centerZ: number;
+  anim: { from: number; delta: number; t: number; dur: number } | null;
+  /** epoch ms the state is valid for (null = never advanced) */
+  t: number | null;
+}
+
 export interface CameraPose {
   pos: [number, number, number];
   target: [number, number, number];
@@ -67,6 +75,7 @@ export class CameraRig {
   centerZ = 0;
   private defaults: CameraDefaults = { distance: 3, elevationDeg: DEFAULT_ELEVATION, lookAtHeight: 0.9 };
   private anim: { from: number; delta: number; t: number; dur: number } | null = null;
+  private lastT: number | null = null;
 
   /** signed angular velocity (deg/s) of the azimuth; 0 when not orbiting */
   get angularVelocity(): number {
@@ -125,27 +134,61 @@ export class CameraRig {
 
   togglePause(): void { this.paused = !this.paused; }
 
-  /** Advance by dt seconds (frame-rate independent). */
+  /** Advance by dt seconds (frame-rate independent); a huge gap is clamped (hidden tab). */
   update(dtSec: number): void {
-    const dt = clamp(dtSec, 0, MAX_DT);
-    if (this.anim) {
-      const a = this.anim;
-      a.t = Math.min(a.dur, a.t + dt);
-      this.azimuthDeg = wrap360(a.from + a.delta * smooth(a.t / a.dur));
-      if (a.t >= a.dur) this.anim = null;
-      return;
-    }
-    const w = this.angularVelocity;
-    if (w !== 0) this.azimuthDeg = wrap360(this.azimuthDeg + w * dt);
+    this.step(clamp(dtSec, 0, MAX_DT));
   }
 
-  /** Camera position and look-at point for the current state. */
-  pose(): CameraPose {
+  /** Exact integration of dt seconds (no clamping): the result depends only on the elapsed time. */
+  step(dtSec: number): void {
+    let dt = Math.max(0, dtSec);
+    if (this.anim) {
+      const a = this.anim;
+      const use = Math.min(dt, a.dur - a.t);
+      a.t += use;
+      dt -= use;
+      this.azimuthDeg = wrap360(a.from + a.delta * smooth(a.t / a.dur));
+      if (a.t >= a.dur - 1e-12) { this.azimuthDeg = wrap360(a.from + a.delta); this.anim = null; }
+      else return;
+    }
+    const w = this.angularVelocity;
+    if (w !== 0 && dt > 0) this.azimuthDeg = wrap360(this.azimuthDeg + w * dt);
+  }
+
+  /**
+   * Advance to an absolute time (epoch ms). Two rigs that were restored from the same snapshot and
+   * are advanced with advanceTo() show the same azimuth at the same time, whatever their frame rates.
+   */
+  advanceTo(tMs: number): void {
+    if (this.lastT === null) { this.lastT = tMs; return; }
+    if (tMs <= this.lastT) return;
+    this.step((tMs - this.lastT) / 1000);
+    this.lastT = tMs;
+  }
+
+  /** Complete state for another window (see restore). `t` = the time the state is valid for. */
+  snapshot(): RigSnapshot {
+    return {
+      mode: this.mode, azimuthDeg: this.azimuthDeg, speedDegPerSec: this.speedDegPerSec, direction: this.direction,
+      paused: this.paused, distance: this.distance, elevationDeg: this.elevationDeg, lookAtHeight: this.lookAtHeight,
+      centerX: this.centerX, centerZ: this.centerZ, anim: this.anim ? { ...this.anim } : null, t: this.lastT,
+    };
+  }
+  restore(s: RigSnapshot): void {
+    this.mode = s.mode; this.azimuthDeg = wrap360(s.azimuthDeg); this.speedDegPerSec = s.speedDegPerSec;
+    this.direction = s.direction; this.paused = s.paused; this.distance = s.distance;
+    this.elevationDeg = s.elevationDeg; this.lookAtHeight = s.lookAtHeight; this.centerX = s.centerX; this.centerZ = s.centerZ;
+    this.anim = s.anim ? { ...s.anim } : null;
+    this.lastT = s.t;
+  }
+
+  /** Camera position and look-at point for the current state (`distance` overrides the radius, e.g. fit-to-window). */
+  pose(distance: number = this.distance): CameraPose {
     const az = (this.azimuthDeg * Math.PI) / 180;
     const el = (this.elevationDeg * Math.PI) / 180;
-    const horiz = this.distance * Math.cos(el);
+    const horiz = distance * Math.cos(el);
     return {
-      pos: [this.centerX - Math.sin(az) * horiz, this.lookAtHeight + this.distance * Math.sin(el), this.centerZ + Math.cos(az) * horiz],
+      pos: [this.centerX - Math.sin(az) * horiz, this.lookAtHeight + distance * Math.sin(el), this.centerZ + Math.cos(az) * horiz],
       target: [this.centerX, this.lookAtHeight, this.centerZ],
     };
   }

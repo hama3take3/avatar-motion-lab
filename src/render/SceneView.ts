@@ -18,11 +18,16 @@ export class SceneView {
   private axes = new THREE.AxesHelper(0.6);
   private ro: ResizeObserver;
 
-  constructor(private container: HTMLElement) {
+  /**
+   * @param opts.helpers     show the floor grid and axes (false for the Participant View)
+   * @param opts.interactive let the mouse move the camera through OrbitControls (false: never)
+   * @param opts.background  scene background colour
+   */
+  constructor(private container: HTMLElement, opts: { helpers?: boolean; interactive?: boolean; background?: number } = {}) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     container.appendChild(this.renderer.domElement);
-    this.scene.background = new THREE.Color(0x14171c);
+    this.scene.background = new THREE.Color(opts.background ?? 0x14171c);
     this.scene.add(new THREE.AmbientLight(0xffffff, 0.8));
     const sun = new THREE.DirectionalLight(0xffffff, 1.2);
     sun.position.set(2, 4, 3);
@@ -32,6 +37,8 @@ export class SceneView {
     this.controls.enableDamping = false; // damping adds perceived lag
     this.controls.target.set(0, 0.9, 0);
     // keep Manual mode inside the range the camera rig can represent (no jump when switching modes)
+    if (opts.helpers === false) { this.grid.visible = false; this.axes.visible = false; }
+    if (opts.interactive === false) { this.controls.enabled = false; this.controls.dispose(); } // no listeners at all
     this.controls.minDistance = 0.5;
     this.controls.maxDistance = 10;
     this.controls.minPolarAngle = THREE.MathUtils.degToRad(10);  // elevation +80 deg
@@ -47,6 +54,10 @@ export class SceneView {
     this.renderer.setSize(w, h);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+  }
+
+  setBackground(color: string | number): void {
+    this.scene.background = new THREE.Color(color);
   }
 
   setHelpers(grid: boolean, axes: boolean): void {
@@ -82,6 +93,11 @@ export class SceneView {
 
   render(): void {
     this.renderer.render(this.scene, this.camera);
+  }
+
+  /** Pixel size of the drawing surface (CSS px). */
+  get size(): { width: number; height: number } {
+    return { width: this.container.clientWidth, height: this.container.clientHeight };
   }
 
   dispose(): void {

@@ -9,5 +9,6 @@
   "bvh_transformation": "default",
   "stall_ms": 1000,
   "no_data_hint_ms": 3000,
-  "sim_fps": 60
+  "sim_fps": 60,
+  "recordings_dir": "recordings"
 }

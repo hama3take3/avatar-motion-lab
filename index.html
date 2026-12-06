@@ -9,7 +9,7 @@
 <body>
   <div id="app">
     <aside id="left" class="panel">
-      <h1>Avatar Motion Lab <small>Phase 1</small></h1>
+      <h1>Avatar Motion Lab <small>Experimenter View</small></h1>
 
       <section>
         <h2>ブリッジ接続 (WebSocket)</h2>
@@ -64,7 +64,7 @@
       </section>
 
       <section id="cam-panel">
-        <h2>Camera Control <small>Phase 2.5</small></h2>
+        <h2>Experimenter Camera Control <small>プレビュー用</small></h2>
         <label>Camera Mode <select id="cam-mode">
             <option value="auto">Auto Orbit</option>
             <option value="fixed">Fixed View</option>
@@ -133,12 +133,19 @@
 
     <main id="viewport">
       <div id="banner" hidden></div>
+      <div id="quickbar">
+        <span id="qb-ind" class="ind">■ STOPPED</span><span id="qb-elapsed" class="mono">00:00.0</span>
+        <button id="qb-rec" class="rec">Start Recording</button>
+        <select id="qb-marker" title="イベントマーカー"></select><button id="qb-marker-add">マーカー</button>
+        <button id="qb-blank" title="被験者ビューをBlank Screenに切替/復帰">Blank Screen</button>
+      </div>
       <div id="empty" class="overlay">データ待機中…</div>
     </main>
 
     <aside id="right" class="panel">
       <section id="mod-panel">
-        <h2>動作改変 <small>Phase 2</small></h2>
+        <h2>Motion Modification <small>動作改変</small></h2>
+        <label class="check"><input id="mod-enabled" type="checkbox" checked /> Modification Enabled（OFFで Modified = Original）</label>
         <label>表示モード
           <select id="mod-display">
             <option value="original">Original Motion Only</option>
@@ -174,6 +181,66 @@
         </div>
         <pre id="mod-info"></pre>
       </section>
+      <section id="pv-panel">
+        <h2>Participant View Control <small>被験者ビュー</small></h2>
+        <div class="row">
+          <button id="pv-open">Open Participant View</button>
+          <button id="pv-open-secondary" title="拡張ディスプレイ上に開く（ブラウザの許可が必要）">拡張ディスプレイに開く</button>
+        </div>
+        <div id="pv-state" class="badge warn">未接続</div>
+        <pre id="pv-info" class="small"></pre>
+        <label>表示内容
+          <select id="pv-content">
+            <option value="modified">Modified Motion（改変後のみ）</option>
+            <option value="original">Original Motion（改変前のみ）</option>
+            <option value="blank">Blank Screen（背景のみ）</option>
+          </select>
+        </label>
+        <div class="row wrap colors">
+          <label>背景 <input id="pv-bg" type="color" /></label>
+          <label>関節 <input id="pv-joint" type="color" /></label>
+          <label>骨 <input id="pv-bone" type="color" /></label>
+        </div>
+        <label>関節の太さ <b id="pv-joint-scale-val"></b> <input id="pv-joint-scale" type="range" min="0.5" max="3" step="0.1" /></label>
+        <label>骨（線）の太さ <b id="pv-bone-scale-val"></b> <input id="pv-bone-scale" type="range" min="0.5" max="4" step="0.1" /></label>
+        <label class="check"><input id="pv-fit" type="checkbox" /> 全身が収まる距離を下限にする（ウィンドウ形状に追従）</label>
+        <label class="check"><input id="pv-hidecursor" type="checkbox" /> マウスカーソルを隠す</label>
+        <div class="legend">プレビュー（被験者ウィンドウと同じ描画）</div>
+        <div id="pv-preview"></div>
+        <div class="hint" style="color:var(--muted)">被験者ウィンドウを拡張ディスプレイへドラッグし、ウィンドウ内で F キー（またはダブルクリック）→ 全画面。</div>
+      </section>
+
+      <section id="pcam-host"></section>
+
+      <section id="rec-panel">
+        <h2>Recording Control <small>データ記録</small></h2>
+        <div class="row recstate"><span id="rec-ind" class="ind">■ STOPPED</span><span id="rec-elapsed" class="mono">00:00.0</span></div>
+        <div class="grid2">
+          <label>Participant ID（匿名ID）<input id="rec-participant" type="text" value="P001" autocomplete="off" /></label>
+          <label>Session ID<input id="rec-session" type="text" value="Session01" autocomplete="off" /></label>
+          <label>Trial ID<input id="rec-trial" type="text" value="Trial01" autocomplete="off" /></label>
+          <label>Condition<input id="rec-condition" type="text" autocomplete="off" /></label>
+        </div>
+        <label>Notes<textarea id="rec-notes" rows="2"></textarea></label>
+        <label>保存先フォルダ（空欄=既定: プロジェクトの recordings/）<input id="rec-root" type="text" autocomplete="off" /></label>
+        <div class="row">
+          <button id="rec-start" class="rec">Start Recording</button>
+          <button id="rec-stop" disabled>Stop Recording</button>
+          <button id="rec-open">Open Recording Folder</button>
+        </div>
+        <div id="rec-error" class="hint" hidden></div>
+        <pre id="rec-stats" class="small"></pre>
+      </section>
+
+      <section id="ev-panel">
+        <h2>Event Marker Control</h2>
+        <div class="row wrap" id="ev-presets"></div>
+        <div class="row">
+          <input id="ev-custom" type="text" placeholder="Custom Marker のテキスト" autocomplete="off" />
+          <button id="ev-custom-add">Add</button>
+        </div>
+        <pre id="ev-recent" class="small">（記録中のみ保存されます）</pre>
+      </section>
       <section>
         <h2>関節 <span id="joint-count"></span></h2>
         <ul id="joint-list"></ul>
@@ -185,6 +252,7 @@
     </aside>
 
     <footer id="bottom">
+      <div class="sys-title">System Status</div>
       <div id="debug"></div>
     </footer>
   </div>

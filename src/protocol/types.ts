@@ -16,6 +16,8 @@ export interface BridgeConfig {
   stall_ms: number;
   no_data_hint_ms: number;
   sim_fps: number;
+  /** folder recordings are written to (relative paths: from the project root) */
+  recordings_dir?: string;
 }
 
 export interface HelloMsg {
@@ -40,6 +42,8 @@ export interface StatusMsg {
   notes?: string[];
   bridge: string;
   config: BridgeConfig;
+  /** recording service state (see docs/PROTOCOL.md) */
+  recording?: Record<string, unknown>;
 }
 
 export interface HierarchyMsg {
@@ -71,7 +75,16 @@ export interface ErrorMsg {
   message: string;
 }
 
-export type ServerMessage = HelloMsg | StatusMsg | HierarchyMsg | FrameMsg | ErrorMsg;
+/** Replies to the recording commands rec_start / rec_stop / rec_open. */
+export interface RecReplyMsg {
+  type: 'rec_started' | 'rec_stopped' | 'rec_opened';
+  ok: boolean;
+  path?: string;
+  error?: string;
+  [k: string]: unknown;
+}
+
+export type ServerMessage = HelloMsg | StatusMsg | HierarchyMsg | FrameMsg | ErrorMsg | RecReplyMsg;
 
 export type ParseResult =
   | { ok: true; msg: ServerMessage }

@@ -1,5 +1,5 @@
 import { parseServerMessage } from '../protocol/parse';
-import type { BridgeConfig, ErrorMsg, FrameMsg, HelloMsg, HierarchyMsg, StatusMsg } from '../protocol/types';
+import type { BridgeConfig, ErrorMsg, FrameMsg, HelloMsg, HierarchyMsg, RecReplyMsg, StatusMsg } from '../protocol/types';
 import { PROTOCOL_VERSION } from '../protocol/types';
 
 export type WsState = 'connecting' | 'open' | 'closed';
@@ -12,6 +12,8 @@ export interface BridgeHandlers {
   /** Called for every frame that arrives. The app keeps only the newest one. */
   onFrame(m: FrameMsg): void;
   onBridgeError(m: ErrorMsg): void;
+  /** replies to recording commands */
+  onRecMessage?(m: RecReplyMsg): void;
   onParseError(error: string): void;
 }
 
@@ -43,6 +45,11 @@ export class BridgeClient {
     if (this.ws?.readyState !== WebSocket.OPEN) return false;
     this.ws.send(JSON.stringify(obj));
     return true;
+  }
+
+  /** Bytes queued in the socket and not yet sent (0 when closed). */
+  get bufferedAmount(): number {
+    return this.ws?.bufferedAmount ?? 0;
   }
 
   configure(config: Partial<BridgeConfig>, persist = false): boolean {
@@ -80,6 +87,7 @@ export class BridgeClient {
         case 'hierarchy': return this.h.onHierarchy(m);
         case 'frame': return this.h.onFrame(m);
         case 'error': return this.h.onBridgeError(m);
+        case 'rec_started': case 'rec_stopped': case 'rec_opened': return this.h.onRecMessage?.(m);
       }
     };
     ws.onclose = (ev) => {

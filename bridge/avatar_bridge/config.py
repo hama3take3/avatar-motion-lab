@@ -28,6 +28,7 @@ class BridgeConfig:
     stall_ms: int = 1000
     no_data_hint_ms: int = 3000
     sim_fps: int = 60
+    recordings_dir: str = "recordings"  # relative paths are resolved against the project root
 
     def validate(self) -> None:
         if self.source not in SOURCES:
@@ -44,6 +45,8 @@ class BridgeConfig:
                 raise ValueError(f"{name} must be an integer in 1..65535, got {v!r}")
         if not isinstance(self.sim_fps, int) or not (1 <= self.sim_fps <= 240):
             raise ValueError("sim_fps must be an integer in 1..240")
+        if not isinstance(self.recordings_dir, str) or not self.recordings_dir.strip():
+            raise ValueError("recordings_dir must be a non-empty string")
         if not isinstance(self.axis_ip, str) or not self.axis_ip.strip():
             raise ValueError("axis_ip must be a non-empty string")
 

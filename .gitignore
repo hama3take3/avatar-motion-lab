@@ -7,3 +7,7 @@ __pycache__/
 *.pyc
 .vite/
 *.log
+
+# local research data must never be committed (Phase 2.6 recordings)
+recordings/
+**/recordings/

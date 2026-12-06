@@ -48,6 +48,12 @@ export const GAIN_RANGE = { min: 0, max: 2, step: 0.05 } as const;
 export const MAX_DELTA_DEG = 90;
 
 export interface ModInfo {
+  /** the modification switch (GUI); when false the output equals the input */
+  enabled: boolean;
+  /** delta requested by the formula before the safety bound, degrees */
+  targetDeltaDeg: number;
+  /** the safety bound (+-MAX_DELTA_DEG) reduced the applied change */
+  clamped: boolean;
   /** modifier could run (rig resolved) */
   ok: boolean;
   error: string;
@@ -76,13 +82,15 @@ const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v
 export class TrunkLeanModifier implements MotionModifier {
   readonly id = 'trunkLean';
   params: ModParams = { mode: 'fixed', offsetDeg: 0, gain: 1 };
+  /** master switch: when false the trunk is passed through unchanged (parameters are kept) */
+  enabled = true;
   baseline: BaselineResult | null = null;
   info: ModInfo = TrunkLeanModifier.emptyInfo();
   private capture: BaselineCapture | null = null;
   private nowMs = 0;
 
   static emptyInfo(): ModInfo {
-    return { ok: false, error: 'no frame yet', inputDeg: null, outputDeg: null, deltaDeg: 0, baselineDeg: null,
+    return { enabled: true, targetDeltaDeg: 0, clamped: false, ok: false, error: 'no frame yet', inputDeg: null, outputDeg: null, deltaDeg: 0, baselineDeg: null,
       baselineMissing: false, captureProgress: null, rigNames: '' };
   }
 
@@ -109,7 +117,7 @@ export class TrunkLeanModifier implements MotionModifier {
   }
 
   snapshot(): Record<string, unknown> {
-    return { ...this.params, baselineDeg: this.baseline?.meanDeg ?? null };
+    return { ...this.params, enabled: this.enabled, baselineDeg: this.baseline?.meanDeg ?? null };
   }
 
   apply(ctx: ModifierContext): void {
@@ -117,7 +125,7 @@ export class TrunkLeanModifier implements MotionModifier {
     const { model } = ctx;
     const res = resolveTrunkRig(model.names, model.parents, model.usedPos);
     if (!res.ok) {
-      this.info = { ...TrunkLeanModifier.emptyInfo(), error: res.error, baselineDeg: this.baseline?.meanDeg ?? null,
+      this.info = { ...TrunkLeanModifier.emptyInfo(), enabled: this.enabled, error: res.error, baselineDeg: this.baseline?.meanDeg ?? null,
         captureProgress: this.capture ? this.capture.progress(ctx.nowMs) : null };
       return;
     }
@@ -141,9 +149,12 @@ export class TrunkLeanModifier implements MotionModifier {
     } else {
       delta = this.params.offsetDeg;
     }
+    if (!this.enabled) delta = 0;
+    const target = delta;
     delta = clamp(delta, -MAX_DELTA_DEG, MAX_DELTA_DEG);
     applyTrunkLeanInPlace(rig, ctx.output, rad(delta));
     this.info = {
+      enabled: this.enabled, targetDeltaDeg: target, clamped: delta !== target,
       ok: true, error: '', inputDeg, outputDeg: inputDeg + delta, deltaDeg: delta,
       baselineDeg: baseline, baselineMissing: this.params.mode === 'baseline' && baseline === null,
       captureProgress: this.capture ? this.capture.progress(ctx.nowMs) : null,

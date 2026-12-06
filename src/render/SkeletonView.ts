@@ -11,6 +11,14 @@ const PALETTE = {
   selected: 0xffe14d,
 };
 
+/** Custom look (Participant View). Colours are CSS hex strings; scales multiply the default sizes. */
+export interface SkeletonStyle {
+  jointColor: string;
+  boneColor: string;
+  jointScale: number;
+  boneScale: number;
+}
+
 /** Spheres for joints, cylinders for bones. Instanced: 2 draw calls regardless of joint count. */
 export class SkeletonView {
   private joints: THREE.InstancedMesh;
@@ -18,6 +26,9 @@ export class SkeletonView {
   private boneChild: number[] = [];
   private radius: number[];
   private selected = -1;
+  private style: SkeletonStyle | null = null;
+  private boneRadius = 0.008;
+  private jointScale = 1;
   private readonly m = new THREE.Matrix4();
   private readonly q = new THREE.Quaternion();
   private readonly v = new THREE.Vector3();
@@ -45,18 +56,32 @@ export class SkeletonView {
     parent.add(this.group);
   }
 
+  /** Override the palette (null = default palette). Selection highlighting is unaffected. */
+  setStyle(style: SkeletonStyle | null): void {
+    this.style = style;
+    this.jointScale = style ? style.jointScale : 1;
+    this.boneRadius = 0.008 * (style ? style.boneScale : 1);
+    (this.bones.material as THREE.MeshStandardMaterial).color.set(style ? style.boneColor : PALETTE[this.kind].bone);
+    for (let i = 0; i < this.model.n; i++) this.joints.setColorAt(i, this.jointColor(i));
+    if (this.joints.instanceColor) this.joints.instanceColor.needsUpdate = true;
+  }
+
+  private jointColor(i: number): THREE.Color {
+    if (i === this.selected) return new THREE.Color(PALETTE.selected);
+    if (this.style) return new THREE.Color(this.style.jointColor);
+    return new THREE.Color(FINGER.test(this.model.names[i]) ? PALETTE[this.kind].finger : PALETTE[this.kind].joint);
+  }
+
   setSubjectOrientation(c: CoordSettings): void {
     const [x, y, z, w] = subjectQuaternion(c);
     this.group.quaternion.set(x, y, z, w);
   }
 
   setSelected(idx: number): void {
-    const col = (i: number) => new THREE.Color(i === this.selected ? PALETTE.selected
-      : FINGER.test(this.model.names[i]) ? PALETTE[this.kind].finger : PALETTE[this.kind].joint);
     const old = this.selected;
     this.selected = idx;
-    if (old >= 0) this.joints.setColorAt(old, col(old));
-    if (idx >= 0) this.joints.setColorAt(idx, col(idx));
+    if (old >= 0) this.joints.setColorAt(old, this.jointColor(old));
+    if (idx >= 0) this.joints.setColorAt(idx, this.jointColor(idx));
     if (this.joints.instanceColor) this.joints.instanceColor.needsUpdate = true;
   }
 
@@ -70,7 +95,7 @@ export class SkeletonView {
   update(): void {
     const wp = this.kind === 'original' ? this.model.worldPos : this.model.modifiedPos;
     for (let i = 0; i < this.model.n; i++) {
-      const r = this.radius[i] * (i === this.selected ? 1.5 : 1);
+      const r = this.radius[i] * this.jointScale * (i === this.selected ? 1.5 : 1);
       this.m.compose(this.v.set(wp[3 * i], wp[3 * i + 1], wp[3 * i + 2]), this.q.identity(), this.s.set(r, r, r));
       this.joints.setMatrixAt(i, this.m);
     }
@@ -84,7 +109,7 @@ export class SkeletonView {
       if (len < 1e-6) { this.m.makeScale(0, 0, 0); this.bones.setMatrixAt(k, this.m); return; }
       this.v.copy(a).add(b).multiplyScalar(0.5);
       this.q.setFromUnitVectors(this.up, b.sub(a).normalize());
-      this.m.compose(this.v, this.q, this.s.set(0.008, len, 0.008));
+      this.m.compose(this.v, this.q, this.s.set(this.boneRadius, len, this.boneRadius));
       this.bones.setMatrixAt(k, this.m);
     });
     this.bones.instanceMatrix.needsUpdate = true;

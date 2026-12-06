@@ -1,0 +1,17 @@
+event_id,timestamp_utc,elapsed_ms,frame_id,source,event_type,label,value,details_json
+1,2026-12-06T21:55:35.466Z,68.400,,system,recording_start,Recording started,Trial01,"{""participant"":""P001"",""session"":""Session01"",""trial"":""Trial01"",""condition"":""cond-A"",""modification"":{""trunkLean"":{""mode"":""fixed"",""offsetDeg"":25,""gain"":1,""enabled"":true,""baselineDeg"":null}},""participant_content"":""modified"",""participant_camera"":{""mode"":""auto"",""azimuthDeg"":168.92759912109364,""speedDegPerSec"":30,""direction"":""cw"",""paused"":false,""distance"":2.6818810250626446,""elevationDeg"":10,""lookAtHeight"":0.8936620131134987,""centerX"":0,""centerZ"":0,""anim"":null,""t"":1796594135453.4},""root_lock"":false}"
+2,2026-12-06T21:55:36.767Z,1369.200,3981,user,marker,Baseline Start,,
+3,2026-12-06T21:55:37.566Z,2167.600,4028,auto,modification_param_changed,trunk lean offset [deg],10,"{""param"":""offset_deg"",""from"":25,""to"":10}"
+4,2026-12-06T21:55:38.283Z,2884.800,4071,auto,modification_param_changed,trunk lean offset [deg],-15,"{""param"":""offset_deg"",""from"":10,""to"":-15}"
+5,2026-12-06T21:55:38.782Z,3384.000,4101,user,marker,Modification Start,,
+6,2026-12-06T21:55:38.900Z,3502.000,4109,user,custom_marker,Custom Marker,participant looked away,
+7,2026-12-06T21:55:39.002Z,3604.300,4115,auto,participant_content_changed,Participant View content,blank,"{""from"":""modified"",""to"":""blank""}"
+8,2026-12-06T21:55:39.665Z,4266.900,4155,auto,participant_content_changed,Participant View content,modified,"{""from"":""blank"",""to"":""modified""}"
+9,2026-12-06T21:55:40.168Z,4769.600,4185,auto,modification_disabled,Modification disabled,0,
+10,2026-12-06T21:55:40.782Z,5383.900,4220,auto,modification_enabled,Modification enabled,1,
+11,2026-12-06T21:55:41.066Z,5667.600,4239,auto,modification_mode_changed,Modification mode,baseline,"{""from"":""fixed"",""to"":""baseline""}"
+12,2026-12-06T21:55:41.498Z,6100.400,4265,auto,modification_mode_changed,Modification mode,fixed,"{""from"":""baseline"",""to"":""fixed""}"
+13,2026-12-06T21:55:43.757Z,8359.400,4400,system,participant_view_disconnected,Participant View disconnected,bye,
+14,2026-12-06T21:55:46.217Z,10818.900,4545,system,participant_view_connected,Participant View connected,hello,
+15,2026-12-06T21:55:48.809Z,13411.400,4703,user,marker,Trial End,,
+16,2026-12-06T21:55:49.643Z,14245.000,4753,system,recording_stop,Recording stopped,stopped_by_user,

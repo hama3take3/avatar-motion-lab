@@ -11,6 +11,7 @@ import websockets
 from . import __version__
 from .config import BridgeConfig, save_local
 from .protocol import Frame, Hierarchy, dumps, hello_message
+from .recorder import Recording, RecorderError, open_folder, resolve_root, start_recording
 from .sources import Sink, Source, make_source
 from .tracker import Tracker
 
@@ -35,6 +36,9 @@ class Bridge:
         self.latest: Frame | None = None
         self.source: Source | None = None
         self.notes: dict[str, str] = {}
+        self.recording: Recording | None = None
+        self.rec_owner: _Client | None = None
+        self.last_recording_dir: str | None = None
 
     # ---- called from the source thread ------------------------------------------------
     def _threadsafe(self, fn, *a):
@@ -87,7 +91,63 @@ class Bridge:
     def status_message(self) -> dict:
         snap = self.tracker.snapshot(time.monotonic(), self._ctx())
         return {"type": "status", "source": self.cfg.source, "config": self.cfg.to_dict(),
-                "bridge": __version__, "clients": len(self.clients), "notes": list(self.notes.values()), **snap}
+                "bridge": __version__, "clients": len(self.clients), "notes": list(self.notes.values()),
+                "recording": self._recording_status(), **snap}
+
+    def _recording_status(self) -> dict:
+        root = str(resolve_root(None, self.cfg.recordings_dir))
+        if self.recording:
+            return self.recording.snapshot()
+        return {"active": False, "root": root, "last_path": self.last_recording_dir}
+
+    # ---- recording ------------------------------------------------------------------------------
+    def _rec_reply(self, c: _Client, msg: dict) -> None:
+        c.control.append(dumps(msg))
+        c.event.set()
+
+    def _finish_recording(self, final: dict, completed: bool, reason: str) -> dict | None:
+        rec = self.recording
+        if rec is None:
+            return None
+        meta = rec.stop(final, completed, reason)
+        self.last_recording_dir = str(rec.dir)
+        self.recording, self.rec_owner = None, None
+        return meta
+
+    def _rec_message(self, c: _Client, kind: str, msg: dict) -> None:
+        if kind == "rec_start":
+            if self.recording:
+                return self._rec_reply(c, {"type": "rec_started", "ok": False, "error": "a recording is already in progress"})
+            try:
+                rec = start_recording(msg, self.cfg.recordings_dir)
+            except RecorderError as e:
+                return self._rec_reply(c, {"type": "rec_started", "ok": False, "error": str(e)})
+            self.recording, self.rec_owner = rec, c
+            self._rec_reply(c, {"type": "rec_started", "ok": True, "path": str(rec.dir)})
+        elif kind == "rec_data":
+            if self.recording is None or c is not self.rec_owner:
+                return  # late batch after stop / from a foreign client: ignored (the browser is told via status)
+            try:
+                self.recording.write(str(msg.get("file", "")), str(msg.get("text", "")))
+            except RecorderError as e:
+                self._rec_reply(c, {"type": "error", "message": f"recording: {e}"})
+        elif kind == "rec_stop":
+            if self.recording is None or c is not self.rec_owner:
+                return self._rec_reply(c, {"type": "rec_stopped", "ok": False, "error": "no recording owned by this client"})
+            final = msg.get("final") if isinstance(msg.get("final"), dict) else {}
+            meta = self._finish_recording(final, bool(msg.get("completed", True)), str(msg.get("reason", "stopped_by_user")))
+            self._rec_reply(c, {"type": "rec_stopped", "ok": True, "path": self.last_recording_dir,
+                                "completed": bool(meta and meta.get("completed")), "rows": (meta or {}).get("rows_written", {}),
+                                "error": (meta or {}).get("write_error")})
+        elif kind == "rec_open":
+            target = self.recording.dir if self.recording else (self.last_recording_dir or resolve_root(None, self.cfg.recordings_dir))
+            try:
+                from pathlib import Path
+                Path(target).mkdir(parents=True, exist_ok=True)
+                open_folder(Path(target))
+                self._rec_reply(c, {"type": "rec_opened", "ok": True, "path": str(target)})
+            except Exception as e:  # no GUI / permission
+                self._rec_reply(c, {"type": "rec_opened", "ok": False, "path": str(target), "error": f"{type(e).__name__}: {e}"})
 
     def _broadcast_status(self):
         msg = dumps(self.status_message())
@@ -136,6 +196,10 @@ class Bridge:
                 self.start_source()
             elif kind == "disconnect":
                 self.stop_source()
+            elif kind in ("rec_start", "rec_data", "rec_stop", "rec_open"):
+                self._rec_message(c, kind, msg)
+                if kind == "rec_data":
+                    return  # high rate: no status broadcast per batch
             elif kind != "ping":
                 raise ValueError(f"unknown message type {kind!r}")
             self._broadcast_status()
@@ -159,6 +223,8 @@ class Bridge:
         finally:
             sender.cancel()
             self.clients.discard(c)
+            if self.rec_owner is c:  # the page that controls the recording is gone: keep what we have
+                self._finish_recording({}, False, "client_disconnected")
 
     async def _status_ticker(self):
         while True:
@@ -170,7 +236,7 @@ class Bridge:
         self.start_source()
         async with websockets.serve(self.handler, self.cfg.ws_host, self.cfg.ws_port,
                                     origins=[None, LOCAL_ORIGIN], compression=None,
-                                    max_size=64 * 1024):
+                                    max_size=16 * 1024 * 1024):
             print(f"[bridge] WebSocket ws://{self.cfg.ws_host}:{self.cfg.ws_port}  source={self.cfg.source}", flush=True)
             if self.cfg.source == "mocapapi":
                 print(f"[bridge] Waiting for Axis Studio BVH broadcast on {self.cfg.transport.upper()} "
@@ -182,4 +248,5 @@ class Bridge:
                 await asyncio.Future()
             finally:
                 ticker.cancel()
+                self._finish_recording({}, False, "bridge_shutdown")
                 self.stop_source()

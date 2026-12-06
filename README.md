@@ -1,4 +1,4 @@
-# Avatar Motion Lab — Phase 1〜2.5: 骨格可視化・リアルタイム動作改変・自動周回カメラ
+# Avatar Motion Lab — Phase 1〜2.6: 骨格可視化・動作改変・周回カメラ・データ記録・実験者/被験者ビュー
 
 Noitom **Perception Neuron Studio** + **Axis Studio** の IMU モーションキャプチャを、実験用 Windows PC 内だけで（クラウド不使用）ブラウザの Three.js にリアルタイム表示するシステムです。HCI／運動学習の研究用途で、将来的に動作改変・Mixamo アバター表示（Phase 2/3）へ拡張します。
 
@@ -6,6 +6,7 @@ Noitom **Perception Neuron Studio** + **Axis Studio** の IMU モーションキ
 > - **Phase 1（骨格可視化）**: 実機（Axis Studio BVH-Edit サンプル再生）で確認済み。
 > - **Phase 2（リアルタイム動作改変: 体幹前傾）**: 実装・自動テスト済み。**実機では未確認**（下記「Phase 2」の確認手順）。
 > - **Phase 2.5（Automatic Orbit Camera）**: 実装・自動テスト済み（ヘッドレス Chromium＋シミュレーション）。**実機・実ディスプレイでは未確認**。
+> - **Phase 2.6（データ記録・実験者ビュー／被験者ビュー）**: 実装・自動テスト済み。**実機・拡張ディスプレイ・全画面では未確認**（「Phase 2.6」の確認項目）。
 > - Phase 3（Mixamo FBX アバター）: 未着手。
 
 ## 構成
@@ -24,6 +25,7 @@ Perception Neuron Studio ─▶ Axis Studio ─(UDP/TCP BVH Broadcasting)─▶ 
 ```
 bridge/                 Python ブリッジ
   avatar_bridge/        config / protocol / tracker(接続状態) / sources(実機・シミュレーション) / server
+  recorder.py           Phase 2.6: 記録サービス（CSV 追記・flush/fsync・上書き拒否・異常時の確定）
   tests/                ブリッジのテスト（unittest）
   config.default.json   既定設定（config.local.json で上書き、CLI 引数が最優先）
 src/
@@ -31,6 +33,8 @@ src/
   net/                  WebSocket クライアント（自動再接続）
   skeleton/             座標系変換・FK・Root Lock・骨長維持（three 非依存の純粋計算）
   render/               layout（表示モード配置）, SceneView（カメラ/グリッド/視点）, SkeletonView（球+円柱, Instanced）
+  record/ analysis/     Phase 2.6: CSV 列構成・記録セッション（ブリッジへ逐次送信）・分析指標（解剖学的角度）
+  sync/ participant/    Phase 2.6: ウィンドウ間同期（BroadcastChannel）・被験者ビュー（participant.html）
   camera/               Phase 2.5: rig（周回・固定視点の純粋ロジック）, controller（OrbitControls との排他制御）
   motion/               Phase 2: pipeline（入力→改変→出力）, trunk（体幹前傾）, baseline, record（研究用記録構造）, math
   ui/ debug/            状態ラベル、FPS・遅延統計、右パネル（motionPanel）
@@ -190,6 +194,175 @@ Original Motion Only / Modified Motion Only / Side-by-Side Comparison / Overlay 
 4. 走行（または再生）中、周回しても動作改変（体幹前傾）の向きが身体基準のまま変わらないこと。Side-by-Side / Overlay で両スケルトンが画面内に収まること。
 5. Manual でマウス操作できること、Manual⇄Auto 切替で視点が飛ばないこと。
 6. Presentation Mode（P）とフルスクリーン（F）中の周回。トレッドミル前ディスプレイでの見え方（距離・仰角・注視高さを調整）。
+
+## Phase 2.6: データ記録・実験者ビュー／被験者ビュー
+
+> **状態: 実装・自動テスト済み（シミュレーションデータ＋ヘッドレス Chromium）。実機（Axis Studio ライブ計測・拡張ディスプレイ・全画面）では未確認。** 確認項目は後述「Phase 2.6 実機確認」。
+
+### 構成（接続・動作改変・記録は実験者ウィンドウに一元化）
+
+```
+Perception Neuron Studio → Axis Studio → [Python ブリッジ] ──WebSocket──┐
+                                              ▲ rec_* (CSV テキストを書込み)│
+                                              │                            ▼
+                                  ┌── 実験者ウィンドウ (index.html) = ハブ ──────────────┐
+                                  │  Motion Input → Motion Modification → Motion Output  │
+                                  │  ├─ 記録（original / modified / events / presentation）│
+                                  │  ├─ 実験者ビュー（比較表示・プレビュー・全操作）        │
+                                  │  └─ BroadcastChannel ──→ 被験者ウィンドウ (participant.html)
+                                  └──────────────────────────────────────────────────────┘
+```
+
+- Axis Studio／ブリッジへの接続と動作改変は**実験者ウィンドウだけ**が行います。被験者ウィンドウは受け取った状態を描画するだけです（独立して接続・改変しません）。
+- **フレームごとの処理（改変・記録・被験者への配信）は WebSocket 受信イベントで行い、`requestAnimationFrame` に依存しません。** ウィンドウが非アクティブ／描画が間引かれても、改変と記録は受信データごとに継続します（描画のみ停止）。
+- ファイルの書き込みは**ローカルのブリッジ（Python）**が行います（ブラウザの一時領域ではありません）。ブラウザは CSV 行を整形し、約 100 ms ごとにまとめてブリッジへ送ります（`rec_data`）。ブリッジの専用スレッドが追記し、0.5 秒ごとに flush、2 秒ごとに fsync します。**全データをメモリに溜めて最後に保存する方式ではありません。**
+
+### 操作方法
+
+1. `start.bat`（または `start-sim.bat`）で起動し、通常どおり受信を開始します。
+2. 右パネル **Participant View Control** → **Open Participant View**（別ウィンドウ）。拡張ディスプレイへ直接開く場合は「拡張ディスプレイに開く」（ブラウザの許可が必要）。**自動移動／自動全画面ができない場合の確実な手順**: 被験者ウィンドウをマウスで拡張ディスプレイへドラッグし、そのウィンドウ内で **F キー**（またはダブルクリック）で全画面、解除は Esc。ブラウザ標準の **F11** も使えます。ポップアップがブロックされたら許可して再度押してください。
+3. 被験者ビューの内容は **Original / Modified / Blank Screen** から選択（実験者側の比較表示とは独立）。初期は Modified のみ。背景色・関節色・骨色・関節の太さ・骨の太さ・カーソル非表示・「全身が収まる距離を下限にする」を設定できます。**Blank Screen でも受信・改変・記録は継続します。** ビューポート下部のクイックバーにも REC／Start・Stop／マーカー／Blank Screen があります。
+4. **Participant Camera Control**: Phase 2.5 のカメラ操作（Auto Orbit／Fixed View、速度、方向、Pause、View Angle、距離、仰角、注視高さ）を被験者カメラに対して行います。**Experimenter Camera Control**（左パネル、Manual を含む）は実験者側の確認用で、被験者ビューには影響しません。実験者画面の「プレビュー」は被験者ウィンドウと同じ描画コードです。
+5. **Recording Control**: Participant ID（匿名ID。氏名は使わない）、Session ID、Trial ID、Condition、Notes、保存先フォルダ（空欄＝プロジェクトの `recordings/`）を入力して **Start Recording**。記録中は赤い **● REC**、経過時間、記録フレーム数、記録 FPS、欠損フレーム数、保存先、書き込み状態が表示されます。**Stop Recording** でフラッシュして閉じます。**Open Recording Folder** で保存先を開きます。
+6. **Event Marker Control**: Baseline Start/End、Modification Start、Ramp Start/End、Hold Start/End、Recovery Start/End、Participant Noticed Modification、Trial End、Custom Marker（任意テキスト）。
+
+誤操作対策: 記録中は Start が無効で二重開始できません。記録フォルダ（`Trial名_日時`）が既に存在する場合や、ファイルが既にある場合は**上書きせず**エラーにします（排他的作成）。空き容量 50 MB 未満では開始を拒否し、500 MB 未満になると警告します。記録中にページを閉じようとすると確認が出ます。
+
+### 保存先とファイル構成
+
+```
+recordings/                        （.gitignore 済み。Git にアップロードされません）
+  P001/
+    Session01/
+      Trial01_20261207_103015/     （Trial ID + ローカル時刻 yyyymmdd_HHMMSS）
+        original_motion.csv        実測の身体動作
+        modified_motion.csv        動作改変後
+        events.csv                 操作・条件変更・マーカー
+        presentation_frames.csv    被験者ビューが描画したフレーム
+        metadata.json              実験情報・設定・結果
+```
+
+ID に使える文字は英数字と `._-`（それ以外は `_` に置換。パス区切り等は使えません）。`metadata.json` は記録開始時に `"completed": false` で作られ、停止時に原子的に書き換えられます。**ブラウザの終了・ブリッジとの切断・ブリッジの停止でも**、ブリッジが残りのバッファを書き出してファイルを閉じ、`"completed": false`、`"status": "interrupted"`、`"end_reason"` を記録します（電源断などの強制終了では最大約 1 秒分が失われ得ます）。書き込みエラー（ディスク満杯など）は検出して画面に赤く通知し、`events.csv` に `write_error`、`metadata.json` に `write_error`／`dropped_rows` を残します。
+
+`metadata.json` の主な項目: `participant_id` / `session_id` / `trial_id` / `condition` / `notes` / `recording_start_utc` / `recording_end_utc` / `duration_s` / `frames_recorded` / `frames_missed` / `duplicate_frames_skipped` / `skeleton`（関節名・親・骨オフセット基準）/ `coordinate_system` / `modification_at_start` / `camera_at_start` / `participant_view_at_start` / `root_lock` / `bone_length_lock` / `bridge`（設定・版）/ `app_version` / `git_commit` / `data_source`・`simulated`（**シミュレーションデータの記録は `simulated: true` で判別できます**）/ `completed`・`status`・`end_reason` / `rows_written` / `write_error`。サンプルは `docs/sample/`（シミュレーションデータ）にあります。
+
+### CSV の仕様（Wide format、1 行 = 1 モーションフレーム）
+
+文字コードは UTF-8（BOM なし）、区切りはカンマ、小数点は `.`、改行は `\n`。位置は **m**、角度は **度**。空欄は「計算できない／取得できない」を表します（`NaN` という文字列は書きません）。Python/R ではそのまま読み込めます（`pandas.read_csv("original_motion.csv")`）。Excel で日本語（Notes・マーカー文）を含むファイルを開くときは「データ → テキストまたは CSV から」で UTF-8 を指定してください。
+
+**列構成**（`original_motion.csv` と `modified_motion.csv` は末尾の改変ブロックを除き同一）:
+
+| ブロック | 列 |
+|---|---|
+| 基本 | `frame_id`, `timestamp_utc`, `elapsed_ms`, `source_frame_id`, `source_timestamp`, `received_utc`, `frames_missed_before` |
+| 関節ごと（受信した全関節、順序はブリッジの骨格順） | `<joint>_position_x/y/z`、`<joint>_local_quaternion_x/y/z/w`、`<joint>_world_quaternion_x/y/z/w` |
+| 分析指標（15） | `trunk_forward_lean_deg`, `trunk_lean_rel_pelvis_deg`, `pelvis_forward_tilt_deg`, `left/right_elbow_flexion_deg`, `left/right_shoulder_flexion_deg`, `left/right_shoulder_abduction_deg`, `left/right_hip_flexion_deg`, `left/right_hip_abduction_deg`, `left/right_knee_flexion_deg` |
+| 提示状態（12） | `pv_connected`, `pv_content`, `pv_skeleton_visible`, `root_lock`, `pv_camera_mode`, `pv_camera_azimuth_deg`, `pv_camera_elevation_deg`, `pv_camera_distance_m`, `pv_lookat_height_m`, `pv_orbit_speed_dps`, `pv_orbit_direction`, `pv_orbit_paused` |
+| 改変（**modified のみ**） | `mod_enabled`, `mod_mode`, `mod_gain`, `mod_baseline_deg`, `mod_trunk_target_offset_deg`, `mod_trunk_target_delta_deg`, `mod_trunk_applied_delta_deg`, `mod_clamped`, `mod_phase`, `mod_ok`, 続けて関節ごとの `<joint>_mod_delta_deg` |
+
+関節名は既存の骨格名を snake_case にしたものです（`Hips`→`hips`、`RightUpLeg`→`right_up_leg`、`Spine1`→`spine1`、`mixamorig:` 接頭辞は除去、衝突時は `_2` を付与）。59 関節なら original は 683 列、modified は 752 列（21 関節のシミュレーションは 265／296 列）。
+
+- `frame_id` = ブリッジが付ける通し番号（`seq`）。**original と modified、記録・両ビューで共通のキー**です。両ファイルは同じ行順・同じ `frame_id`・同じ `timestamp_utc` を持ちます。
+- `timestamp_utc` = ブリッジがフレームを作った時刻（UTC、ISO 8601、ミリ秒）。`received_utc` = ブラウザが受信した時刻。`elapsed_ms` = `timestamp_utc` − 記録開始時刻（ブリッジとブラウザが同一 PC の時計を共有している前提。別 PC だと負値になり得ます）。
+- `source_frame_id` / `source_timestamp`: MocapApi は Axis Studio 側のフレーム番号を提供しないため `source_frame_id` は**常に空欄**です。`source_timestamp` は SDK の姿勢時刻（`HH:MM:SS.mmm`、送信側の時刻で UTC ではない）が取得できたときのみ入ります（BVH 受信では取得できないことが多く、その場合は空欄）。
+- `frames_missed_before` = このフレームの直前に欠けた `frame_id` の数（ブリッジ→ブラウザ間で最新フレーム優先により間引かれた分）。同じ `frame_id` の重複は記録せず数だけ数えます。`frame_id` が巻き戻った場合（ブリッジ再起動等）は `events.csv` に `frame_id_reset` を残します。**SDK／Axis Studio より上流（センサー→Axis Studio→ブリッジ）での欠損はこのシステムからは見えません。**
+- **座標系**（`*_position_*`、`*_world_quaternion_*`、分析指標）: **シーン座標系**＝右手系、**+Y が上**、単位 m。入力座標系設定（上方向軸・手系・単位）で変換した後、設定された**正面向き補正（Yaw）と Z-up→Y-up 補正を適用**した、画面に表示されるのと同じ座標系です（被験者が +Z を向く設定にしたとき +Z が前方、被験者の左が +X）。**`*_local_quaternion_*` は親関節に対するローカル回転**で、座標系補正ではなく手系変換のみを適用した値（x,y,z,w、単位クォータニオン）です。位置は FK で求めたワールド位置（ルートはストリームの位置、他は骨長固定時は休止姿勢オフセット）で、Root Lock が有効なら水平移動は固定されています。
+- 位置は小数 6 桁、クォータニオンは 7 桁、角度は 4 桁（`*_mod_delta_deg` は 5 桁）。
+
+**サンプル**（`docs/sample/`、シミュレーションデータ・体幹オフセット +10°適用中、一部の列のみ抜粋）:
+
+| file | frame_id | timestamp_utc | elapsed_ms | hips_position_y | spine_local_quaternion_x | neck_position_z | trunk_forward_lean_deg | trunk_lean_rel_pelvis_deg | left_knee_flexion_deg |
+|---|---|---|---|---|---|---|---|---|---|
+| original | 4050 | 2026-12-06T21:55:37.912Z | 2513.738 | 0.950049 | 0.0599640 | 0.179126 | 6.8755 | 6.8755 | 20.0141 |
+| original | 4051 | 2026-12-06T21:55:37.928Z | 2530.387 | 0.957263 | 0.0599640 | 0.175354 | 6.8755 | 6.8755 | 14.2278 |
+| modified | 4050 | 2026-12-06T21:55:37.912Z | 2513.738 | 0.950049 | 0.0889710 | 0.223644 | 16.8755 | 16.8755 | 20.0141 |
+| modified | 4051 | 2026-12-06T21:55:37.928Z | 2530.387 | 0.957263 | 0.0889710 | 0.219873 | 16.8755 | 16.8755 | 14.2278 |
+
+`modified_motion.csv` の改変ブロック（同サンプル）: `mod_enabled=1`, `mod_mode=fixed`, `mod_gain=1.000`, `mod_baseline_deg=`(空), `mod_trunk_target_offset_deg=10.000`, `mod_trunk_applied_delta_deg=10.0000`, `mod_phase=static`, `spine_mod_delta_deg=3.33339`（脊椎 3 関節に等分配）。
+
+### 動作改変パラメータの記録（`modified_motion.csv`）
+
+GUI の設定値ではなく**そのフレームに実際に適用された量**を記録します。
+- `mod_enabled`: Modification Enabled スイッチ（OFF のとき改変後＝原動作、`applied`＝0）。`mod_mode`: `fixed`／`baseline`。`mod_gain`、`mod_baseline_deg`（未取得なら空欄）。
+- `mod_trunk_target_offset_deg`: GUI のオフセット。`mod_trunk_target_delta_deg`: 式から求めた目標変更量（`baseline` では `(gain−1)(入力角−baseline)+offset`）。`mod_trunk_applied_delta_deg`: 安全上限（±90°）適用後に**実際に加えた量**。`mod_clamped`: 上限で減らしたか。`mod_ok`: 骨格から体幹リグを解決できたか。
+- `<joint>_mod_delta_deg`: 関節ごとの「改変後ローカル回転 − 原ローカル回転」の回転角（度）。体幹前傾では Spine 系の各関節に等分配された角度が入り、他は 0。
+- `mod_phase`: 現状は常に `static`。**将来の Ramp／Hold／Recovery** では、フレームごとに `mod_phase`（`ramp`/`hold`/`recovery`）、`mod_trunk_target_delta_deg`（目標）と `mod_trunk_applied_delta_deg`（実適用）が時系列で変化し、そのまま記録できる構造です（自動進行は今回未実装）。追加する改変（肘・膝など）は `MotionModifier` を実装し、`mod_*` 列に追加します。
+
+### 分析用指標の定義（すべてシーン座標系・度・解剖学的定義に基づく。Euler 角は使用しない）
+
+前提: 全ローカル回転が単位クォータニオンのとき（休止姿勢＝Mixamo の T ポーズ）、各セグメントの座標軸は骨盤と一致するとみなします。骨盤座標系は既存の体幹リグ（`resolveTrunkRig`）と同じで、**左軸**＝右股関節→左股関節、**上軸**＝骨盤→最初の脊椎（左軸に直交化）、**前軸**＝左×上。セグメント s の軸はそのワールド姿勢で回して得ます（`axis_world = q_world(s) · axis_pelvis`）。矢状面への射影に使う「向き」は骨盤の左軸を水平面へ射影して求めるため、**被験者が向いている方向に依存しません**（ヨー回転しても値は変わりません）。
+
+| 列 | 定義 | 正負 |
+|---|---|---|
+| `trunk_forward_lean_deg` | **上体の前傾（重力鉛直基準）**: 最上部の脊椎関節（Spine2 など）の上軸を矢状面（骨盤の向き）に射影し、鉛直上方向からの角度 `atan2(v·前, v·上)`。 | 前傾 +、後傾 − |
+| `trunk_lean_rel_pelvis_deg` | **体幹前傾（骨盤基準）**: 骨盤に対する最上部脊椎の矢状面ピッチ（ローカル回転のみから計算）。**動作改変スライダーが操作する角度そのもの**です。 | 前傾 +、後傾 − |
+| `pelvis_forward_tilt_deg` | **骨盤の前傾**: 骨盤（ルート）の上軸の、鉛直からの矢状面角。マーカーが無いため ASIS/PSIS による臨床的骨盤傾斜ではなく、骨盤セグメント（ルート→最初の脊椎方向）の傾斜です。 | 前傾（前方傾斜）+ |
+| `left/right_elbow_flexion_deg` | 肘屈曲 = 180° − 肘での内角（肩→肘 と 手首→肘 のなす角）。位置（上腕・前腕・手の関節）から計算。 | 完全伸展 0、屈曲 + |
+| `left/right_knee_flexion_deg` | 膝屈曲 = 180° − 膝での内角（股関節→膝 と 足首→膝）。 | 伸展 0、屈曲 + |
+| `left/right_shoulder_flexion_deg` | 肩関節の屈曲/伸展: 上腕方向（肩→肘）を**上部体幹座標系**（最上部脊椎の左・上・前軸）で表し、矢状面での挙上角 `atan2(前成分, −上成分)`。腕を下げた姿勢が 0。 | 前方挙上（屈曲）+、後方（伸展）− |
+| `left/right_shoulder_abduction_deg` | 肩関節の外転: 同座標系で前額面での挙上角 `atan2(±左成分, −上成分)`（左腕は左成分、右腕は符号反転）。 | 体幹から離れる方向 +（T ポーズは約 90°） |
+| `left/right_hip_flexion_deg` | 股関節の屈曲/伸展: 大腿方向（股関節→膝）を**骨盤座標系**で表した矢状面角 `atan2(前, −上)`。 | 大腿が前方 +（屈曲）、後方 −（伸展） |
+| `left/right_hip_abduction_deg` | 股関節の外転: 同座標系の前額面角（左右で符号を揃える）。 | 外側へ開く +、内転 − |
+
+- **上体の前傾と動作改変の対応**: 改変は骨盤の左軸まわりに、骨盤と Neck の間の脊椎関節へ変更量 Δ を等分配します。`trunk_lean_rel_pelvis_deg` は改変で**ちょうど Δ だけ**変わります（modified − original = `mod_trunk_applied_delta_deg`、全フレームで確認済み）。`trunk_forward_lean_deg`（鉛直基準）は、骨盤が直立で体幹に側方傾斜がない姿勢では同じく Δ だけ変わり、骨盤が傾いている／側方傾斜があるときは近似的に変わります。一般に `trunk_forward_lean ≈ pelvis_forward_tilt + trunk_lean_rel_pelvis`（矢状面内の運動では厳密）。
+- **定義上の注意**: 肩・股関節の屈曲/外転は「方向ベクトルの平面射影」による定義で、投影した成分が小さい姿勢（腕が真横の T ポーズでは肩屈曲、真下付近の外転など）は**角度が不定のため空欄**にします（成分長 < 0.1）。肩・股関節の**回旋**は記録していません（骨の長軸まわりの回転は位置から決まらず、Euler 角を避けるため）。腕・脚の関節名（`LeftArm`/`LeftForeArm`/`LeftHand`、`LeftUpLeg`/`LeftLeg`/`LeftFoot` 等）が見つからない骨格では該当列が空欄になります。各指標は単体テスト（既知角度、ヨー不変性、改変との整合）で検証しています。
+
+### `events.csv`
+
+列: `event_id, timestamp_utc, elapsed_ms, frame_id, source, event_type, label, value, details_json`。`frame_id` はそのとき**処理済みの最新モーションフレーム**（最初のフレーム前は空欄）、`elapsed_ms` は記録開始からの経過時間。`source`: `user`（マーカー）／`auto`（自動記録）／`system`。`details_json` は JSON 文字列（CSV 引用済み）。
+
+- マーカー: `marker`（label=プリセット名）、`custom_marker`（value=入力テキスト）。
+- 自動: `modification_enabled`／`modification_disabled`、`modification_param_changed`（offset・gain。スライダーは**操作が止まって 250 ms 後**に記録。正確な時間変化は `mod_*` 列で確認）、`modification_mode_changed`、`baseline_capture_started`／`baseline_captured`／`baseline_cleared`、`camera_mode_changed`（`details.camera` = `experimenter`／`participant`）、`participant_camera_changed`（速度・方向・Pause・プリセット・距離・仰角・注視高さ・View Angle・Reset）、`participant_content_changed`（Original／Modified／Blank）、`participant_style_changed`、`participant_view_connected`／`participant_view_disconnected`、`axis_state_changed`（Axis Studio の受信状態）、`bridge_connected`、`root_lock_changed`、`experimenter_display_mode_changed`、`recording_start`（開始時の設定を details に）／`recording_stop`。
+- 記録システム: `frames_missed`（欠損フレーム数）、`frame_id_reset`、`write_error`、`hierarchy_changed`／`skeleton_changed`（記録中に骨格が変わった場合。CSV の列が合わなくなるため、一致するまでモーション行は書きません）。
+
+### `presentation_frames.csv`（被験者ビューが実際に描画したフレーム）
+
+被験者ウィンドウの**描画 1 回 = 1 行**（約 60 行/秒）。列: `render_index, render_time_utc, elapsed_ms, displayed_frame_id, new_frame, frame_age_ms, render_interval_ms, content, skeleton_visible, camera_mode, camera_azimuth_deg, camera_elevation_deg, camera_distance_m, lookat_height_m, viewport_width_px, viewport_height_px, fullscreen`。
+
+- **モーションフレーム（`original/modified_motion.csv`）と描画フレームは別物です。** モーションは受信ごと（最大約 150 Hz）に記録し、描画は被験者ウィンドウの描画周期（60 Hz 程度）で最新のフレームを表示するため、**描画されなかったモーションフレームがあります**。`displayed_frame_id` で「どのモーションフレームがいつ描画されたか」を後から対応付けられます（`new_frame=1` はそのフレームが初めて描画された行）。
+- **`render_time_utc` はブラウザが描画を発行した時刻で、物理ディスプレイに実際に表示された時刻（ディスプレイ遅延・垂直同期・ブラウザの合成遅延）を保証しません。** 実際の表示遅延は別途測定が必要です。
+- `camera_*` は被験者ウィンドウが描画に使った**実際の**カメラ角、`camera_distance_m` は「全身が収まる距離を下限にする」適用後の実距離です（`*_motion.csv` の `pv_camera_*` はハブ側のカメラモデルの値で、距離は設定値）。被験者ウィンドウが開いていない間は行がありません。
+- 記録開始より前に描画された行は書きません。ただし最初の数行は、記録開始の直前に処理された（まだ記録されていない）フレームの ID を表示している場合があります。
+
+### ウィンドウ間の同期方式
+
+- 通信は **BroadcastChannel**（同一ブラウザ・同一オリジンの 2 ウィンドウ間）。サーバー経由ではないため遅延は小さく、既存の WebSocket（ブリッジ）構成も変わりません。
+- ハブ→被験者: `state`（表示内容・色・太さ・座標系設定・骨格定義・全身サイズ・オプション）、`camera`（カメラの完全なスナップショット）、`pose`（**最新のポーズのみ**。受信側は上書きし、キューに溜めません）。被験者→ハブ: `hello`（起動時に最新状態を要求）、`hb`（0.5 秒ごとの生存確認：FPS・サイズ・全画面・表示フレームID）、`renders`（描画記録）、`bye`。
+- **共通フレームID**: 被験者ビューへ送る `pose` は同じ `frame_id`（`seq`）を持ち、描画記録がその ID を返します。
+- **カメラ周回の同期**: 周回は「絶対時刻（epoch ms）で進む決定的な状態」として扱います。設定変更のたびにハブが完全なスナップショットを送り、被験者側はそれを復元して**絶対時刻まで進めます**（フレームレートに依存しない）。2 秒ごとにも再同期するため角度はずれません。実験者画面のプレビューはハブのカメラ状態をそのまま使います。
+- **被験者ビュー起動時**: `hello` に対して状態・カメラ・最新ポーズが送られ、設定が復元されます（閉じて開き直しても同じ見た目）。ハブをリロードしても、被験者ウィンドウのハートビートを検知して状態を再送します。
+- **切断検知**: 被験者ウィンドウを閉じると `bye` で即時、異常なら 3.5 秒間ハートビートが無い場合に「切断」とし、画面表示と `participant_view_disconnected` イベントで通知します。**切断中も記録・改変は継続**します。
+
+### 動作確認（自動テスト）
+
+`npm run check`（型チェック＋Vitest＋ビルド）と `npm run test:bridge`。Phase 2.6 で追加: 分析指標 9 件（既知角度・ヨー不変性・改変との整合ほか）、CSV 形式・記録セッション 22 件（列構成、original/modified の対応、改変の反映、欠損/重複/巻戻り検出、バッチ送信でメモリが増えないこと、イベント時刻、書き込みエラー通知ほか）、カメラ同期 5 件、記録サービス（Python）11 件（フォルダ構成、上書き拒否、パス逸脱防止、定期 flush、書き込みエラー、ディスク満杯、接続断時の確定処理、WebSocket 経由）。さらにシミュレーションブリッジ＋ヘッドレス Chromium（2 ウィンドウ）で実施した確認は下記の通りです（実機ではありません）。
+
+- 別ウィンドウで被験者ビューを起動／被験者ビューに GUI 要素なし（ヒント文のみ、全画面または 8 秒で消える）／改変・Original・Modified・Blank の反映／被験者カメラを実験者から操作（実験者側カメラ操作は被験者に影響なし）／ウィンドウを閉じて開き直すと設定とカメラ角を復元／被験者ウィンドウ上のマウス操作でカメラが動かない／アスペクト比が変わっても歪まず、縦長ウィンドウでは距離が自動で広がって全身が収まる。
+- 記録: `original`/`modified`/`events`/`presentation_frames`/`metadata.json` の生成、両 CSV の `frame_id`・`timestamp_utc` が完全一致、改変あり/なし/OFF の時系列が `mod_*` に反映、記録中のパラメータ変更・マーカー・Blank 切替・被験者ウィンドウの切断/再接続がイベントに記録、改変後−原動作の体幹角差＝適用量（全フレーム一致）。
+- ストレス（シミュレーション 240 fps、被験者ウィンドウ表示、40 秒）: 記録 240 FPS、描画 60 FPS のまま低下なし、ヒープは 16〜29 MB で増加せず、受信側で欠けた 5 フレームを `frames_missed_before` とイベントで検出、`rows_written` が行数と一致。
+- 同期精度: 記録中のハブのカメラ角（`pv_camera_azimuth_deg`）と、被験者ウィンドウが実際に描画した角度（`presentation_frames.csv`）を時刻補正して比較し、644 サンプルで最大 0.03°の差。
+- 描画ループ（`requestAnimationFrame`）を停止させたハブでも記録フレーム数が増え続けることを確認（ウィンドウが非アクティブになった状況の模擬）。
+
+### Phase 2.6 実機確認（お願いしたい項目）
+
+1. Axis Studio（BVH-Edit 再生／BVH-Capture）で Start Recording → 数分走行 → Stop。CSV を Python/Excel で開き、関節数・列数、`frame_id` の連続性、`frames_missed_before`、`timestamp_utc` を確認（受信 FPS が約 150 のとき、記録 FPS も同程度か）。
+2. 体幹オフセットを変えたとき、`trunk_forward_lean_deg`／`trunk_lean_rel_pelvis_deg` の original と modified の差が `mod_trunk_applied_delta_deg` と一致するか。肘・膝・股関節・肩の角度が実際の動作の向き・大きさ・符号と合うか（特に **左右の取り違え、屈曲の符号、T ポーズ以外の休止姿勢**でも前提が成り立つか）。
+3. 実験用 PC＋大型モニター（拡張ディスプレイ）で被験者ウィンドウを開き、ドラッグ移動、F／ダブルクリックでの**全画面**、アスペクト比の違うモニターで全身が収まること、カーソルが隠れること、Presentation Mode との併用。「拡張ディスプレイに開く」が動作するか（ブラウザ許可が必要）。
+4. 実験者ウィンドウを別のウィンドウの背後／別デスクトップにした状態（フォーカスが被験者ウィンドウにある状態）で、記録フレーム数・改変・被験者表示が止まらないか。数十分〜1 時間の記録でメモリ・CPU・ディスク書き込みが安定か。
+5. 記録フォルダの場所（実験用 PC の空き容量）。ディスク使用量の目安（下記）。
+
+### 既知の問題・制約（Phase 2.6）
+
+- **実機未確認**（上記）。ヘッドレス Chromium では全画面 API が許可されないため、全画面表示は実機のブラウザで要確認です。
+- **ディスク使用量が大きい**: 約 6〜7 KB/フレーム/ファイル（59 関節）。150 fps で original＋modified 合計 **約 2 MB/秒（約 7 GB/時間）**。十分な空き容量を確保してください（50 MB 未満で開始拒否、500 MB 未満で警告）。
+- ブリッジ（Python）への WebSocket が切れると、ブリッジは記録を「中断（interrupted）」として閉じます。**自動再接続後も記録は再開されません**（新しい記録を開始してください）。切断までのデータは保存されます。
+- ブラウザ・ブリッジが別 PC の場合、`elapsed_ms` や遅延表示は時計差の影響を受けます。被験者ウィンドウは実験者ウィンドウと**同じブラウザ（同一プロファイル）**で開く必要があります（BroadcastChannel の制約）。被験者ウィンドウは 1 つを想定（複数開くと状態表示は最新の応答に従います）。
+- `source_frame_id` は MocapApi から取得できないため空欄。SDK 姿勢時刻（`source_timestamp`）も受信方式によっては空欄です。
+- 欠損検出はブリッジ→ブラウザ間のみ（上流の欠損は見えません）。ブリッジは最新フレーム優先のため、ブラウザが追い付けないと意図的に間引きます。
+- スライダー操作のイベントは操作が止まってから記録されます（時間変化は各フレームの `mod_*` 列が正確）。実験者ウィンドウのタイマー（イベントのデバウンスなど）は、ウィンドウが背景に回ると最大 1 秒程度遅れる場合があります（フレームごとの処理は影響を受けません）。
+- 肩・股関節の回旋角は記録していません。肩・股関節の屈曲/外転は上記の射影定義で、姿勢によって不定（空欄）になります。
+- 記録の自動進行（Ramp／Hold／Recovery）は未実装（`mod_phase` 列と時系列で記録できる構造のみ）。
+- 記録中は Experimenter 側の Original/Modified 比較表示や Presentation Mode を操作してもよいですが、被験者ビューの描画に影響しません。ブラウザの更新／閉じる操作は確認ダイアログが出ます。
 
 ## テスト・ビルド
 

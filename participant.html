@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Participant View</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #0b0d10; overflow: hidden; }
+      #stage { position: fixed; inset: 0; }
+      #stage canvas { display: block; }
+      /* Shown only until the first click / key press (or 8 s) and never in fullscreen. */
+      #hint { position: fixed; left: 50%; bottom: 3%; transform: translateX(-50%); font: 14px system-ui, sans-serif; color: #8b95a3;
+        background: rgba(0,0,0,.55); padding: 6px 12px; border-radius: 6px; pointer-events: none; transition: opacity .4s; }
+      #hint.gone { opacity: 0; }
+      body.nocursor, body.nocursor * { cursor: none !important; }
+    </style>
+  </head>
+  <body>
+    <div id="stage"></div>
+    <div id="hint">ダブルクリック または F キーで全画面 / このウィンドウは実験者用画面から操作されます</div>
+    <script type="module" src="/src/participant/main.ts"></script>
+  </body>
+</html>

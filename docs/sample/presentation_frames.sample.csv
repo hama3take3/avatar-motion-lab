@@ -1,0 +1,6 @@
+render_index,render_time_utc,elapsed_ms,displayed_frame_id,new_frame,frame_age_ms,render_interval_ms,content,skeleton_visible,camera_mode,camera_azimuth_deg,camera_elevation_deg,camera_distance_m,lookat_height_m,viewport_width_px,viewport_height_px,fullscreen
+721,2026-12-06T21:55:35.448Z,50.100,3898,0,65.90,12.80,modified,1,auto,168.781,10.000,2.6819,0.8937,1280,720,0
+722,2026-12-06T21:55:35.461Z,62.600,3898,0,78.40,12.50,modified,1,auto,169.156,10.000,2.6819,0.8937,1280,720,0
+723,2026-12-06T21:55:35.481Z,83.500,3898,0,99.30,20.90,modified,1,auto,169.783,10.000,2.6819,0.8937,1280,720,0
+724,2026-12-06T21:55:35.499Z,100.700,3899,1,9.80,17.20,modified,1,auto,170.299,10.000,2.6819,0.8937,1280,720,0
+725,2026-12-06T21:55:35.511Z,113.300,3903,1,7.60,12.60,modified,1,auto,170.677,10.000,2.6819,0.8937,1280,720,0

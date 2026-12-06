@@ -24,12 +24,12 @@ export interface TrunkRig {
 
 export type RigResult = { ok: true; rig: TrunkRig } | { ok: false; error: string };
 
-const base = (n: string) => n.slice(n.lastIndexOf(':') + 1).toLowerCase(); // strips "mixamorig:" style prefixes
+export const base = (n: string) => n.slice(n.lastIndexOf(':') + 1).toLowerCase(); // strips "mixamorig:" style prefixes
 const LEFT_HIP = ['leftupleg', 'leftupperleg', 'leftthigh', 'lthigh'];
 const RIGHT_HIP = ['rightupleg', 'rightupperleg', 'rightthigh', 'rthigh'];
 const NECK = ['neck', 'head'];
 
-const findJoint = (names: string[], candidates: string[]): number => {
+export const findJoint = (names: string[], candidates: string[]): number => {
   for (const c of candidates) {
     const i = names.findIndex((n) => base(n) === c);
     if (i >= 0) return i;

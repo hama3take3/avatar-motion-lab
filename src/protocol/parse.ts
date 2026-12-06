@@ -86,6 +86,10 @@ export function parseServerMessage(raw: string): ParseResult {
         msg: { type: 'frame', seq: data.seq, tBridgeMs: data.tBridgeMs, postureTime: pt, source: data.source as SourceKind, pos, rot },
       };
     }
+    case 'rec_started':
+    case 'rec_stopped':
+    case 'rec_opened':
+      return { ok: true, msg: data as unknown as ServerMessage };
     default:
       return fail(`unknown message type "${data.type}"`);
   }
