@@ -1,6 +1,6 @@
 {
   "name": "avatar-motion-lab",
-  "version": "0.2.6",
+  "version": "0.2.7",
   "private": true,
   "type": "module",
   "description": "Real-time self-avatar visualization for Perception Neuron Studio (Phase 1: skeleton viewer)",

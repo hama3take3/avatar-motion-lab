@@ -87,7 +87,7 @@ export class BridgeClient {
         case 'hierarchy': return this.h.onHierarchy(m);
         case 'frame': return this.h.onFrame(m);
         case 'error': return this.h.onBridgeError(m);
-        case 'rec_started': case 'rec_stopped': case 'rec_opened': return this.h.onRecMessage?.(m);
+        case 'rec_started': case 'rec_stopped': case 'rec_opened': case 'rec_summary': return this.h.onRecMessage?.(m);
       }
     };
     ws.onclose = (ev) => {

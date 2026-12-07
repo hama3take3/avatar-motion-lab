@@ -100,6 +100,13 @@ export class TrunkLeanModifier implements MotionModifier {
   setGain(g: number): void {
     this.params.gain = clamp(g, GAIN_RANGE.min, GAIN_RANGE.max);
   }
+  /**
+   * Experiment protocol: set the offset EXACTLY (fractional degrees, not rounded to the slider step).
+   * Only the +-OFFSET_RANGE bound is applied.
+   */
+  setOffsetExact(deg_: number): void {
+    this.params.offsetDeg = Number.isFinite(deg_) ? clamp(deg_, OFFSET_RANGE.min, OFFSET_RANGE.max) : 0;
+  }
   /** Reset button: offset back to 0 */
   reset(): void {
     this.params.offsetDeg = 0;

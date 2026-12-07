@@ -32,6 +32,9 @@ function sampleFor(frameId: number, pipeline: MotionPipeline, model: SkeletonMod
     mod: { enabled: info.enabled, mode: pipeline.trunk.params.mode, gain: pipeline.trunk.params.gain, baselineDeg: info.baselineDeg, targetOffsetDeg: pipeline.trunk.params.offsetDeg,
       targetDeltaDeg: info.targetDeltaDeg, appliedDeltaDeg: info.deltaDeg, clamped: info.clamped, phase: 'static', ok: info.ok },
     modDeltaDeg: conv.modDelta,
+    experiment: { conditionId: 'Forward', trialElapsedMs: t - 1_800_000_000_000, phase: 'RAMP', phaseElapsedMs: 1234.5, phaseRemainingMs: 20_000, targetOffsetDeg: 10,
+      appliedOffsetDeg: info.deltaDeg, modificationMode: pipeline.trunk.params.mode, modificationEnabled: info.enabled, baselineReferenceDeg: info.baselineDeg,
+      avatarVisible: true, participantDisplayMode: 'modified', postHoldMode: 'blank' },
   };
 }
 // minimal CSV reader (quotes + doubled quotes)
@@ -75,7 +78,7 @@ describe('CSV layout (wide format, one row per motion frame)', () => {
       'right_up_leg_position_y', 'trunk_forward_lean_deg', 'left_elbow_flexion_deg', 'right_elbow_flexion_deg', 'left_knee_flexion_deg']) expect(o.columns, c).toContain(c);
     for (const c of ['mod_enabled', 'mod_mode', 'mod_gain', 'mod_baseline_deg', 'mod_trunk_applied_delta_deg', 'spine1_mod_delta_deg']) expect(m.columns, c).toContain(c);
     expect(o.columns).not.toContain('mod_enabled');
-    expect(o.columns.length).toBe(7 + 8 * 11 + 15 + 12);
+    expect(o.columns.length).toBe(7 + 8 * 11 + 15 + 12 + 14);
   });
   it('every row has exactly one value per column', () => {
     const conv = new PoseConverter(NAMES.length), model = new SkeletonModel(NAMES, PARENTS), p = new MotionPipeline();
@@ -161,11 +164,51 @@ describe('original vs modified rows', () => {
   });
 });
 
+describe('experiment columns (Phase 2.7)', () => {
+  it('both files carry the experiment block; applied offset and the measured angular difference are separate', () => {
+    const o = new MotionSchema(NAMES, 'original'), m = new MotionSchema(NAMES, 'modified');
+    for (const c of ['condition_id', 'trial_elapsed_ms', 'phase', 'phase_elapsed_ms', 'phase_remaining_ms', 'target_offset_deg', 'applied_offset_deg', 'actual_angular_difference_deg',
+      'modification_mode', 'modification_enabled', 'baseline_reference_deg', 'avatar_visible', 'participant_display_mode', 'post_hold_mode']) { expect(o.columns, c).toContain(c); expect(m.columns, c).toContain(c); }
+    const conv = new PoseConverter(NAMES.length), model = new SkeletonModel(NAMES, PARENTS), p = new MotionPipeline();
+    p.trunk.setOffsetExact(3.3333);
+    const s = sampleFor(9, p, model, conv);
+    const r = parseCsv(m.header + '\n' + m.row(s)); const row = Object.fromEntries(m.columns.map((c, i) => [c, r[1][i]]));
+    expect(row.condition_id).toBe('Forward'); expect(row.phase).toBe('RAMP'); expect(row.phase_elapsed_ms).toBe('1234.500'); expect(row.phase_remaining_ms).toBe('20000.000');
+    expect(row.target_offset_deg).toBe('10.000'); expect(row.applied_offset_deg).toBe('3.3333'); expect(row.actual_angular_difference_deg).toBe('3.3333');
+    expect(row.avatar_visible).toBe('1'); expect(row.participant_display_mode).toBe('modified'); expect(row.post_hold_mode).toBe('blank');
+    const ro = parseCsv(o.header + '\n' + o.row(s)); const orow = Object.fromEntries(o.columns.map((c, i) => [c, ro[1][i]]));
+    expect(orow.actual_angular_difference_deg).toBe('3.3333'); expect(orow.phase).toBe('RAMP');
+  });
+  it('the offset is applied with fractional precision, not rounded to the slider step', () => {
+    const p = new MotionPipeline(); p.trunk.setOffsetExact(1.6667); expect(p.trunk.params.offsetDeg).toBe(1.6667);
+    p.trunk.setOffset(1.6667); expect(p.trunk.params.offsetDeg).toBe(2); // the manual slider path still rounds
+    p.trunk.setOffsetExact(99); expect(p.trunk.params.offsetDeg).toBe(30);
+  });
+  it('events carry scheduled and actual trial time plus the experiment state; the context hook fills manual markers', async () => {
+    const link = new FakeLink(); const rec = new RecordingSession(link, () => 5000);
+    const p = rec.start(info); rec.onBridgeMessage({ type: 'rec_started', ok: true, path: '/x' }); await p;
+    rec.eventContext = () => ({ phase: 'HOLD', conditionId: 'Forward', targetOffsetDeg: 10, appliedOffsetDeg: 10, avatarVisible: true, actualMs: 125_000 });
+    rec.addEvent({ source: 'auto', type: 'AVATAR_HIDE', exp: { scheduledMs: 180_000, actualMs: 180_004.5, avatarVisible: false, appliedOffsetDeg: 0, phase: 'AFTEREFFECT' } });
+    rec.addEvent({ source: 'user', type: 'marker', label: 'Participant Noticed Modification' });
+    rec.flush();
+    const ev = parseCsv(link.of('events.csv'));
+    expect(ev[0].slice(9)).toEqual(['180000.000', '180004.500', 'AFTEREFFECT', 'Forward', '10.000', '0.0000', '0']);
+    expect(ev[1].slice(9)).toEqual(['', '125000.000', 'HOLD', 'Forward', '10.000', '10.0000', '1']);
+  });
+  it('an event can carry an explicit time (e.g. the moment the Participant View rendered the hidden state)', async () => {
+    const link = new FakeLink(); const rec = new RecordingSession(link, () => 5000);
+    const p = rec.start(info); rec.onBridgeMessage({ type: 'rec_started', ok: true, path: '/x' }); await p; await Promise.resolve();
+    const ev = rec.addEvent({ source: 'auto', type: 'AVATAR_HIDE_RENDERED', epochMs: 5003.25 })!;
+    expect(ev.elapsedMs).toBeCloseTo(3.25, 6);
+  });
+});
+
 describe('events / presentation rows', () => {
   it('event rows carry elapsed time, the latest frame id and JSON details', () => {
     const line = eventRow({ id: 3, epochMs: 1_800_000_001_500, elapsedMs: 1500.25, frameId: 42, source: 'user', type: 'marker', label: 'Baseline Start', value: 'a,b', details: { x: 1 } });
     const r = parseCsv(EVENT_COLUMNS.join(',') + '\n' + line)[1];
-    expect(r).toEqual(['3', '2027-01-15T08:00:01.500Z', '1500.250', '42', 'user', 'marker', 'Baseline Start', 'a,b', '{"x":1}']);
+    expect(r.slice(0, 9)).toEqual(['3', '2027-01-15T08:00:01.500Z', '1500.250', '42', 'user', 'marker', 'Baseline Start', 'a,b', '{"x":1}']);
+    expect(r.slice(9)).toEqual(['', '', '', '', '', '', '']); // no experiment context: empty cells
   });
   it('presentation rows are distinct from motion rows and carry the participant-side camera', () => {
     const line = presentationRow({ index: 5, epochMs: 1_800_000_000_500, frameId: 41, newFrame: true, frameAgeMs: 4.5, intervalMs: 16.7, content: 'modified',
@@ -216,7 +259,7 @@ describe('RecordingSession (streams to the bridge, bounded memory)', () => {
     const files = (link.sent[0].files as Record<string, string>);
     expect(Object.keys(files).sort()).toEqual(['events.csv', 'modified_motion.csv', 'original_motion.csv', 'presentation_frames.csv']);
     expect(files['original_motion.csv'].split(',')[0]).toBe('frame_id');
-    expect((link.sent[0].metadata as { csv_schema_version: number }).csv_schema_version).toBe(1);
+    expect((link.sent[0].metadata as { csv_schema_version: number }).csv_schema_version).toBe(2);
     expect((await rec.start(info)).ok).toBe(false);
     expect((await new RecordingSession(new FakeLink()).start({ ...info, names: [] })).error).toMatch(/no skeleton/);
   });

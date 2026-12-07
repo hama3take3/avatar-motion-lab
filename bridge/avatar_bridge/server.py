@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import threading
 import time
 
 import websockets
@@ -11,6 +12,7 @@ import websockets
 from . import __version__
 from .config import BridgeConfig, save_local
 from .protocol import Frame, Hierarchy, dumps, hello_message
+from .summary import write_summary
 from .recorder import Recording, RecorderError, open_folder, resolve_root, start_recording
 from .sources import Sink, Source, make_source
 from .tracker import Tracker
@@ -111,8 +113,23 @@ class Bridge:
             return None
         meta = rec.stop(final, completed, reason)
         self.last_recording_dir = str(rec.dir)
+        self._start_summary(rec.dir, meta)
         self.recording, self.rec_owner = None, None
         return meta
+
+    def _start_summary(self, trial_dir, meta: dict) -> None:
+        """Experiment trials get a summary.csv, computed after the files are closed and off the event loop."""
+        if not (meta.get("experiment") or {}).get("analysis_windows"):
+            return
+        owner = self.rec_owner
+
+        def work():
+            res = write_summary(trial_dir, meta)
+            res.update({"type": "rec_summary", "path_dir": str(trial_dir)})
+            if owner is not None:
+                self._threadsafe(self._rec_reply, owner, res)
+
+        threading.Thread(target=work, name="summary", daemon=True).start()
 
     def _rec_message(self, c: _Client, kind: str, msg: dict) -> None:
         if kind == "rec_start":

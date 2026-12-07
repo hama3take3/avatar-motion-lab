@@ -22,6 +22,8 @@ export interface PanelHooks {
 
 export interface MotionPanel {
   paint(info: ModInfo | null): void;
+  /** re-read the pipeline parameters into the controls (after they were changed programmatically) */
+  refresh(): void;
 }
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -81,6 +83,7 @@ export function initMotionPanel(pipeline: TrunkLeanModifier, init: PanelState, h
   $('bl-clear').onclick = () => { pipeline.clearBaseline(); hooks.onParams(); };
 
   return {
+    refresh() { mode.value = pipeline.params.mode; state.mode = pipeline.params.mode; enabled.checked = pipeline.enabled; sync(); },
     paint(info) {
       const b = pipeline.baseline;
       const bl = $('bl-state');

@@ -77,7 +77,7 @@ export interface ErrorMsg {
 
 /** Replies to the recording commands rec_start / rec_stop / rec_open. */
 export interface RecReplyMsg {
-  type: 'rec_started' | 'rec_stopped' | 'rec_opened';
+  type: 'rec_started' | 'rec_stopped' | 'rec_opened' | 'rec_summary';
   ok: boolean;
   path?: string;
   error?: string;

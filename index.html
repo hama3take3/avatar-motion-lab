@@ -143,6 +143,73 @@
     </main>
 
     <aside id="right" class="panel">
+      <section id="exp-panel">
+        <h2>Experiment Protocol <small>自動実験 Phase 2.7</small></h2>
+        <label>Mode
+          <select id="exp-mode">
+            <option value="manual">Manual Mode（従来どおり手動）</option>
+            <option value="auto">Automated Experiment Mode</option>
+          </select>
+        </label>
+        <div id="exp-auto-box" hidden>
+          <div class="grid2">
+            <label>Participant ID（匿名ID）<input id="exp-participant" type="text" autocomplete="off" /></label>
+            <label>Session ID<input id="exp-session" type="text" autocomplete="off" /></label>
+          </div>
+          <label>Condition Order
+            <span class="row"><select id="exp-order"></select><button id="exp-order-suggest" title="Participant ID の末尾の番号から6通りを循環して割り当て">IDから割当</button></span>
+          </label>
+          <pre id="exp-session-state" class="small"></pre>
+          <label class="check"><input id="exp-calibrated" type="checkbox" /> Axis Studio のキャリブレーション完了を確認した</label>
+          <div class="row wrap">
+            <button id="exp-start" class="rec">Start Trial</button>
+            <button id="exp-abort">Abort Trial</button>
+            <button id="exp-next">Next Condition</button>
+            <button id="exp-reset">Reset Session</button>
+          </div>
+          <div class="row"><button id="exp-noticed" title="PARTICIPANT_NOTICED_MODIFICATION（実験者が認識・入力した時刻を記録）">参加者が改変に気づいた</button></div>
+          <div class="hint small" style="color:var(--muted)">Abort Trial はプロトコルと記録を止めます。<b>トレッドミルは止まりません</b>（本システムはトレッドミルを制御しません）。</div>
+          <div id="exp-msg" class="hint" hidden></div>
+          <div id="exp-progress"></div>
+          <pre id="exp-status" class="small"></pre>
+          <canvas id="exp-profile" height="110"></canvas>
+          <canvas id="exp-lean" height="110"></canvas>
+          <pre id="exp-metrics" class="small"></pre>
+          <details id="exp-settings">
+            <summary>Protocol settings（試行開始前に設定）</summary>
+            <label>Protocol
+              <select id="exp-kind"><option value="experiment">実験用 Experiment（240 s）</option><option value="test">テスト用 Test（短縮）</option></select>
+            </label>
+            <label>Modification Target
+              <select id="exp-target"><option value="trunk_forward_lean">Trunk Forward Lean</option></select>
+            </label>
+            <label>Modification Mode（既存の改変方式）
+              <select id="exp-method"><option value="fixed">Fixed Offset</option><option value="baseline">Baseline Reference</option></select>
+            </label>
+            <div id="exp-method-note" class="hint small" style="color:var(--muted)"></div>
+            <label id="exp-gain-row">Gain（Baseline Reference のみ）<input id="exp-gain" type="number" min="0" max="2" step="0.05" /></label>
+            <div class="grid2">
+              <label>Forward Offset [°]<input id="exp-fwd" type="number" min="0" max="30" step="0.5" /></label>
+              <label>Backward Offset [°]<input id="exp-bwd" type="number" min="-30" max="0" step="0.5" /></label>
+              <label>Pre-baseline [s]<input id="exp-d-pre" type="number" min="1" step="1" /></label>
+              <label>Baseline [s]<input id="exp-d-base" type="number" min="1" step="1" /></label>
+              <label>Ramp [s]<input id="exp-d-ramp" type="number" min="1" step="1" /></label>
+              <label>Hold [s]<input id="exp-d-hold" type="number" min="1" step="1" /></label>
+              <label><span id="exp-post-label">Aftereffect</span> [s]<input id="exp-d-post" type="number" min="1" step="1" /></label>
+              <label>Ramp Profile<select id="exp-ramp"><option value="linear">Linear</option></select></label>
+            </div>
+            <label>Aftereffect / Recovery Mode（セッション中は変更不可）
+              <select id="exp-post"><option value="blank">Blank Screen（Aftereffect・既定）</option><option value="unmodified">Unmodified Self-Avatar（Recovery）</option></select>
+            </label>
+            <label>Baseline 基準区間（Baseline 終盤 [s]）<input id="exp-refsec" type="number" min="1" step="1" /></label>
+            <label>移動平均の幅（モニタ表示のみ）[s]<input id="exp-ma" type="number" min="0.5" max="60" step="0.5" /></label>
+            <div class="row"><button id="exp-cam-default" title="被験者カメラを Fixed View・Right 90°（側面）にする">実験用カメラ既定（側面）</button></div>
+            <div class="hint small" style="color:var(--muted)">被験者カメラの距離・仰角などは Participant Camera Control で設定（試行中はロック）。</div>
+            <div class="small mono" id="exp-total"></div>
+          </details>
+        </div>
+      </section>
+
       <section id="mod-panel">
         <h2>Motion Modification <small>動作改変</small></h2>
         <label class="check"><input id="mod-enabled" type="checkbox" checked /> Modification Enabled（OFFで Modified = Original）</label>

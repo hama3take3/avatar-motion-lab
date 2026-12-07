@@ -89,6 +89,7 @@ export function parseServerMessage(raw: string): ParseResult {
     case 'rec_started':
     case 'rec_stopped':
     case 'rec_opened':
+    case 'rec_summary':
       return { ok: true, msg: data as unknown as ServerMessage };
     default:
       return fail(`unknown message type "${data.type}"`);

@@ -1,5 +1,5 @@
 import { RateCounter } from '../debug/stats';
-import { EVENT_COLUMNS, MotionSchema, type RecEvent, CSV_SCHEMA_VERSION, eventHeader, eventRow, presentationHeader, presentationRow, type RenderReport } from './columns';
+import { EVENT_COLUMNS, type EventExperiment, MotionSchema, type RecEvent, CSV_SCHEMA_VERSION, eventHeader, eventRow, presentationHeader, presentationRow, type RenderReport } from './columns';
 import type { FrameSample } from './types';
 
 /** The part of the bridge connection the recorder needs (faked in tests). */
@@ -68,6 +68,9 @@ export class RecordingSession {
   /** last status the bridge reported for the recording (rows / bytes actually written, errors) */
   bridge: { rows: Record<string, number>; bytes: Record<string, number>; error: string | null; freeBytes: number | null; queued: number; dropped: number; warnings: string[] } | null = null;
   backlog = false;
+  /** experiment context for events / render rows (set by the trial controller) */
+  eventContext: ((epochMs: number) => (Omit<EventExperiment, 'scheduledMs' | 'actualMs'> & { actualMs: number | null }) | null) | null = null;
+  renderContext: ((epochMs: number) => { trialElapsedMs: number | null; phase: string }) | null = null;
   lastFrameId: number | null = null;
   private orig!: MotionSchema;
   private mod!: MotionSchema;
@@ -181,11 +184,13 @@ export class RecordingSession {
     this.maybeFlush();
   }
 
-  addEvent(e: { source: RecEvent['source']; type: string; label?: string; value?: string; details?: unknown }): RecEvent | null {
+  addEvent(e: { source: RecEvent['source']; type: string; label?: string; value?: string; details?: unknown; epochMs?: number; exp?: Partial<EventExperiment> }): RecEvent | null {
     if (this.state !== 'recording' && this.state !== 'stopping') return null;
-    const now = this.clock();
+    const now = e.epochMs ?? this.clock();
+    const ctx = this.eventContext ? this.eventContext(now) : null;
+    const exp: EventExperiment | undefined = ctx || e.exp ? { scheduledMs: null, ...(ctx ?? {}), ...(e.exp ?? {}) } as EventExperiment : undefined;
     const ev: RecEvent = { id: this.nextEventId++, epochMs: now, elapsedMs: now - this.startEpochMs, frameId: this.lastFrameId, source: e.source,
-      type: e.type, label: e.label ?? '', value: e.value ?? '', details: e.details };
+      type: e.type, label: e.label ?? '', value: e.value ?? '', details: e.details, exp };
     this.push('events.csv', eventRow(ev));
     this.events++;
     this.recent.unshift(ev);
@@ -197,7 +202,7 @@ export class RecordingSession {
     if (this.state !== 'recording') return;
     for (const r of rows) {
       if (r.epochMs < this.startEpochMs) continue; // rendered before this recording started (batches are sent every 250 ms)
-      this.push('presentation_frames.csv', presentationRow(r, this.startEpochMs)); this.presentationRows++;
+      this.push('presentation_frames.csv', presentationRow(r, this.startEpochMs, this.renderContext ? this.renderContext(r.epochMs) : undefined)); this.presentationRows++;
     }
     this.maybeFlush();
   }

@@ -50,6 +50,27 @@ export interface FrameSample {
   original: PoseArrays;
   modified: PoseArrays;
   mod: ModColumns;
+  experiment: ExperimentColumns;
   /** rotation difference modified vs original per joint, degrees */
   modDeltaDeg: Float32Array;
+}
+
+/** Experiment-protocol columns (Phase 2.7). Empty in Manual-mode recordings except the generic ones. */
+export interface ExperimentColumns {
+  conditionId: string | null;
+  trialElapsedMs: number | null;
+  phase: string | null;
+  phaseElapsedMs: number | null;
+  phaseRemainingMs: number | null;
+  targetOffsetDeg: number | null;
+  /** modification offset parameter actually applied to this frame (0 when the modifier is disabled) */
+  appliedOffsetDeg: number;
+  modificationMode: string;
+  modificationEnabled: boolean;
+  /** reference angle USED by the modification (Baseline Reference mode), null otherwise */
+  baselineReferenceDeg: number | null;
+  /** commanded visibility of the avatar in the Participant View at this frame (see presentation_frames.csv for what was rendered) */
+  avatarVisible: boolean;
+  participantDisplayMode: string;
+  postHoldMode: string | null;
 }

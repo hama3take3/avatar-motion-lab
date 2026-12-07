@@ -17,6 +17,11 @@ import { RecordingSession } from './record/session';
 import type { PresentationState } from './record/types';
 import { HubLink } from './sync/hubLink';
 import { DEFAULT_PARTICIPANT_STYLE, epochNow, type ParticipantContent, type ParticipantState } from './sync/protocol';
+import { CONDITION_NAMES, EXPERIMENT_DEFAULTS, PHASE_LABELS, TEST_DEFAULTS, analysisWindows, evaluate, postPhase, schedule, targetOffset, totalMs, totalSec, validateConfig,
+  type ConditionId, type ExperimentState, type ProtocolConfig } from './experiment/protocol';
+import { ExperimentSession, ORDERS, orderLabel, suggestOrderIndex, type AttemptRecord } from './experiment/session';
+import { type ProtocolEvent, TrialRunner } from './experiment/runner';
+import { History, MovingAverage, WindowMean } from './experiment/monitor';
 import { type CoordSettings, DEFAULT_COORDS } from './skeleton/coords';
 import { SkeletonModel } from './skeleton/SkeletonModel';
 import { type BvhHierarchy, matchRestToHierarchy, parseBvhHierarchy } from './skeleton/bvh';
@@ -35,6 +40,8 @@ interface Settings {
   pv: { style: typeof DEFAULT_PARTICIPANT_STYLE; fit: boolean; hideCursor: boolean; camera: CameraPanelState };
   /** last used recording fields */
   rec: { participant: string; session: string; trial: string; condition: string; notes: string; root: string };
+  /** Phase 2.7: protocol configuration, one-time camera default, orbit start angle */
+  exp: { cfg: Partial<ProtocolConfig>; cameraInit: boolean; orbitStartDeg: number };
 }
 const STORE_KEY = 'avatar-motion-lab/settings/v1';
 const defaults: Settings = {
@@ -43,15 +50,16 @@ const defaults: Settings = {
   camera: { ...DEFAULT_CAMERA_STATE },
   pv: { style: { ...DEFAULT_PARTICIPANT_STYLE }, fit: true, hideCursor: true, camera: { ...DEFAULT_CAMERA_STATE } },
   rec: { participant: 'P001', session: 'Session01', trial: 'Trial01', condition: '', notes: '', root: '' },
+  exp: { cfg: {}, cameraInit: false, orbitStartDeg: 90 },
 };
 function loadSettings(): Settings {
   try {
     const raw = localStorage.getItem(STORE_KEY);
     if (raw) { const p = JSON.parse(raw); return { ...defaults, ...p, coords: { ...DEFAULT_COORDS, ...p.coords }, mod: { ...defaults.mod, ...p.mod }, camera: { ...defaults.camera, ...p.camera },
-      pv: { ...defaults.pv, ...p.pv, style: { ...defaults.pv.style, ...p.pv?.style }, camera: { ...defaults.pv.camera, ...p.pv?.camera } }, rec: { ...defaults.rec, ...p.rec } }; }
+      pv: { ...defaults.pv, ...p.pv, style: { ...defaults.pv.style, ...p.pv?.style }, camera: { ...defaults.pv.camera, ...p.pv?.camera } }, rec: { ...defaults.rec, ...p.rec }, exp: { ...defaults.exp, ...p.exp } }; }
   } catch { /* storage unavailable: use defaults */ }
   return { ...defaults, coords: { ...DEFAULT_COORDS }, mod: { ...defaults.mod }, camera: { ...defaults.camera },
-    pv: { ...defaults.pv, style: { ...defaults.pv.style }, camera: { ...defaults.pv.camera } }, rec: { ...defaults.rec } };
+    pv: { ...defaults.pv, style: { ...defaults.pv.style }, camera: { ...defaults.pv.camera } }, rec: { ...defaults.rec }, exp: { ...defaults.exp } };
 }
 const settings = loadSettings();
 const saveSettings = () => { try { localStorage.setItem(STORE_KEY, JSON.stringify(settings)); } catch { /* ignore */ } };
@@ -67,6 +75,10 @@ let converter: PoseConverter | null = null;
 let latestArrivalEpoch = 0;
 let viewsStale = false;
 let participantFramingKey = '';
+// Phase 2.7 state (declared early: used by functions defined above their section)
+let expMode: 'manual' | 'auto' = 'manual';
+let trial: TrialCtx | null = null;
+let runner: TrialRunner | null = null;
 const pvState: ParticipantState = {
   version: Date.now(), content: 'modified', style: { ...settings.pv.style }, coords: { ...settings.coords }, names: null, parents: null,
   framing: null, fitToWindow: settings.pv.fit, hideCursor: settings.pv.hideCursor,
@@ -107,7 +119,7 @@ const client = new BridgeClient({
     const was = wsState;
     wsState = s; wsDetail = detail;
     if (s !== 'open') status = null;
-    if (was === 'open' && s !== 'open') recorder.onLinkLost();
+    if (was === 'open' && s !== 'open') { recorder.onLinkLost(); if (runner?.running) runner.fail('bridge connection lost', performance.now()); }
     if (s === 'open' && was !== 'open') logEvent('system', 'bridge_connected', 'Bridge connected', client.url);
     paintStatus();
   },
@@ -129,7 +141,9 @@ const client = new BridgeClient({
     latest = m; latestArrivalMs = now; latestArrivalEpoch = epochNow(); // newest wins for DRAWING; every frame is processed
     processFrame(m, now, true);
   },
-  onRecMessage(m) { recorder.onBridgeMessage(m); if (m.type === 'rec_opened' && !m.ok) recUiError(`フォルダを開けません: ${m.error ?? ''}`); },
+  onRecMessage(m) {
+    if (m.type === 'rec_summary') { summaryNote = m.ok ? `summary.csv を生成しました（${String(m.rows)} 行）` : `summary.csv の生成に失敗: ${String(m.error ?? '')}`; return; }
+    recorder.onBridgeMessage(m); if (m.type === 'rec_opened' && !m.ok) recUiError(`フォルダを開けません: ${m.error ?? ''}`); },
   onBridgeError(m) { bridgeErrors.push(m.message); if (bridgeErrors.length > 3) bridgeErrors.shift(); },
   onParseError(e) { parseErrors++; bridgeErrors.push(`protocol: ${e}`); if (bridgeErrors.length > 3) bridgeErrors.shift(); },
 });
@@ -245,6 +259,7 @@ function fitView(view: ViewName = 'front'): void {
 /** Motion Input -> Modifier -> Output for one frame; feeds the previews, the Participant View and the recorder. */
 function processFrame(m: FrameMsg, nowPerf: number, isNewFrame: boolean): void {
   if (!model || !viewOrig || !viewMod) return;
+  if (runner?.running) { runner.update(nowPerf); expWatchdog(nowPerf); } // trial time -> commanded offset + display, BEFORE this frame is modified
   try {
     // Motion Input: measured pose (never modified below)
     model.prepare(m.pos, m.rot, { coords: settings.coords, rootLock: settings.rootLock, lockBoneLengths: settings.boneLock });
@@ -259,7 +274,11 @@ function processFrame(m: FrameMsg, nowPerf: number, isNewFrame: boolean): void {
     if (!fitted) { fitView('front'); fitted = true; }
     watchBaseline();
     publishPose(m);
-    if (isNewFrame) recordFrame(m);
+    if (isNewFrame) {
+      if (recorder.recording || expMode === 'auto') frameMetrics();
+      if (recorder.recording) recordFrame(m);
+      expMonitorFrame(nowPerf);
+    }
   } catch (e) {
     frameError = (e as Error).message + ' (waiting for a matching hierarchy message)';
     appliedSeq = m.seq;
@@ -283,6 +302,7 @@ function loop(now: number): void {
   cameraCtl.tick(now);   // camera only: independent of the motion data / pipeline above
   cameraPanel.paint(now);
   pvCameraPanel.paint(now);
+  paintExperiment(now);
   sceneView.render();
   previewScene.frame(epochNow()); // what the participant sees (same code as the Participant View window)
 }
@@ -437,7 +457,7 @@ const hubLink = new HubLink({
     logEvent('system', connected ? 'participant_view_connected' : 'participant_view_disconnected', connected ? 'Participant View connected' : 'Participant View disconnected', why);
     paintParticipant();
   },
-  onRenders(rows) { recorder.addRenderReports(rows); },
+  onRenders(rows) { recorder.addRenderReports(rows); confirmRenders(rows); },
   onHeartbeat(hb) {
     if (hb.stateVersion !== pvState.version && performance.now() - lastStateResend > 500) { lastStateResend = performance.now(); pushParticipantState(); pushParticipantCamera(); }
   },
@@ -492,8 +512,9 @@ const pvEl = {
   js: $('pv-joint-scale') as HTMLInputElement, bs: $('pv-bone-scale') as HTMLInputElement, fit: $('pv-fit') as HTMLInputElement, cursor: $('pv-hidecursor') as HTMLInputElement,
 };
 let blankPrev: ParticipantContent = 'modified';
-function setContent(c: ParticipantContent): void {
+function setContent(c: ParticipantContent, by: 'user' | 'protocol' = 'user'): void {
   if (c === pvState.content) return;
+  if (by === 'user' && trialBusy) return; // locked during a trial
   const from = pvState.content;
   if (c !== 'blank') blankPrev = c; else if (from !== 'blank') blankPrev = from;
   pvState.content = c;
@@ -501,7 +522,7 @@ function setContent(c: ParticipantContent): void {
   $('qb-blank').textContent = c === 'blank' ? 'Blank 解除' : 'Blank Screen';
   pushParticipantState();
   if (latest) publishPose(latest);
-  logEvent('auto', 'participant_content_changed', 'Participant View content', c, { from, to: c });
+  logEvent('auto', 'participant_content_changed', 'Participant View content', c, { from, to: c, by });
 }
 pvEl.content.value = pvState.content;
 pvEl.content.onchange = () => setContent(pvEl.content.value as ParticipantContent);
@@ -584,6 +605,12 @@ const presentationState = (): PresentationState => ({
   lookAtHeightM: participantRig.lookAtHeight, orbitSpeedDps: participantRig.speedDegPerSec, orbitDirection: participantRig.direction, orbitPaused: participantRig.paused,
 });
 
+/** Scene-frame poses, anatomical metrics and per-joint modification deltas of the current frame (recording + experiment monitor). */
+function frameMetrics(): void {
+  if (!model || !converter || converter.n !== model.n) return;
+  const rig = resolveMetricRig(model.names, model.parents, model.usedPos);
+  converter.update(model, pipeline.modifiedLocalQuat, settings.coords, rig.ok ? rig.rig : null);
+}
 let recNamesKey = '';
 let skeletonChangeLogged = false;
 function recordFrame(m: FrameMsg): void {
@@ -595,8 +622,6 @@ function recordFrame(m: FrameMsg): void {
   skeletonChangeLogged = false;
   const obs = recorder.observeFrame(m.seq);
   if (!obs.accept) return;
-  const rig = resolveMetricRig(model.names, model.parents, model.usedPos);
-  converter.update(model, pipeline.modifiedLocalQuat, settings.coords, rig.ok ? rig.rig : null);
   participantRig.advanceTo(epochNow()); // camera angle at the moment this frame is processed
   const info = pipeline.trunk.info, prm = pipeline.trunk.params;
   recorder.addFrame({
@@ -605,7 +630,19 @@ function recordFrame(m: FrameMsg): void {
     mod: { enabled: info.enabled, mode: prm.mode, gain: prm.gain, baselineDeg: info.baselineDeg, targetOffsetDeg: prm.offsetDeg, targetDeltaDeg: info.targetDeltaDeg,
       appliedDeltaDeg: info.deltaDeg, clamped: info.clamped, phase: 'static', ok: info.ok },
     modDeltaDeg: converter.modDelta,
+    experiment: experimentColumns(info, prm),
   });
+}
+
+/** The experiment block of a motion row (trial time / phase / offsets / visibility), evaluated at this frame's processing time. */
+function experimentColumns(info: typeof pipeline.trunk.info, prm: typeof pipeline.trunk.params) {
+  const base = { appliedOffsetDeg: info.enabled ? prm.offsetDeg : 0, modificationMode: prm.mode, modificationEnabled: info.enabled,
+    baselineReferenceDeg: prm.mode === 'baseline' ? info.baselineDeg : null, avatarVisible: pvState.content !== 'blank', participantDisplayMode: pvState.content };
+  const c = trial;
+  if (!c) return { ...base, conditionId: null, trialElapsedMs: null, phase: null, phaseElapsedMs: null, phaseRemainingMs: null, targetOffsetDeg: null, postHoldMode: null };
+  const el = performance.now() - c.t0Perf;
+  const st = evaluate(c.cfg, c.cond, el);
+  return { ...base, conditionId: c.cond, trialElapsedMs: el, phase: String(st.phase), phaseElapsedMs: st.phaseElapsedMs, phaseRemainingMs: st.phaseRemainingMs, targetOffsetDeg: c.target, postHoldMode: c.cfg.postHoldMode };
 }
 
 async function startRecording(): Promise<void> {
@@ -658,8 +695,8 @@ function paintRecording(): void {
   const on = recorder.recording;
   for (const id of ['rec-ind', 'qb-ind']) { const el = $(id); el.className = on ? 'ind on' : 'ind'; el.textContent = on ? '● REC' : recorder.state === 'idle' ? '■ STOPPED' : `… ${recorder.state}`; }
   for (const id of ['rec-elapsed', 'qb-elapsed']) $(id).textContent = fmtElapsed(recorder.elapsedMs);
-  R.start.disabled = recorder.state !== 'idle'; R.stop.disabled = !on;
-  R.qbRec.textContent = on ? 'Stop Recording' : 'Start Recording'; R.qbRec.disabled = recorder.state === 'starting' || recorder.state === 'stopping';
+  R.start.disabled = recorder.state !== 'idle' || trialBusy; R.stop.disabled = !on || trialBusy;
+  R.qbRec.textContent = on ? 'Stop Recording' : 'Start Recording'; R.qbRec.disabled = recorder.state === 'starting' || recorder.state === 'stopping' || trialBusy;
   if (recorder.error && !on) recUiError(recorder.error);
   const b = recorder.bridge;
   let write = '-';
@@ -679,7 +716,8 @@ window.addEventListener('beforeunload', (e) => { if (recorder.recording) { e.pre
 // ---- event markers
 const MARKERS = ['Baseline Start', 'Baseline End', 'Modification Start', 'Ramp Start', 'Ramp End', 'Hold Start', 'Hold End', 'Recovery Start', 'Recovery End', 'Participant Noticed Modification', 'Trial End'];
 function addMarker(label: string, custom = ''): void {
-  const ev = logEvent('user', label === 'Custom Marker' ? 'custom_marker' : 'marker', label, custom);
+  const type = label === 'Custom Marker' ? 'custom_marker' : label === 'Participant Noticed Modification' ? 'PARTICIPANT_NOTICED_MODIFICATION' : 'marker';
+  const ev = logEvent('user', type, label, custom, type === 'PARTICIPANT_NOTICED_MODIFICATION' ? { note: 'time the EXPERIMENTER recognised / entered it, not necessarily when the participant noticed' } : undefined);
   if (!ev) recUiError('記録中ではないため、マーカーは保存されません（Start Recording を押してください）');
   paintRecording();
 }
@@ -711,6 +749,538 @@ function cameraPanelSetMode(m: 'auto' | 'fixed' | 'manual'): void {
   const sel = $('cam-mode') as HTMLSelectElement;
   sel.value = m; sel.dispatchEvent(new Event('change'));
 }
+
+// ---------------------------------------------------------------- Phase 2.7: automated experiment protocol
+// The protocol is a pure function of the trial time (src/experiment/protocol.ts) evaluated by TrialRunner. It is driven by
+// (1) every motion frame (a WebSocket event) and (2) a timer as a fallback; it uses performance.now() (monotonic) only.
+const X = {
+  mode: $('exp-mode') as HTMLSelectElement, box: $('exp-auto-box'), participant: $('exp-participant') as HTMLInputElement, session: $('exp-session') as HTMLInputElement,
+  order: $('exp-order') as HTMLSelectElement, kind: $('exp-kind') as HTMLSelectElement, method: $('exp-method') as HTMLSelectElement, gain: $('exp-gain') as HTMLInputElement,
+  fwd: $('exp-fwd') as HTMLInputElement, bwd: $('exp-bwd') as HTMLInputElement, pre: $('exp-d-pre') as HTMLInputElement, base: $('exp-d-base') as HTMLInputElement,
+  ramp: $('exp-d-ramp') as HTMLInputElement, hold: $('exp-d-hold') as HTMLInputElement, post: $('exp-d-post') as HTMLInputElement, postMode: $('exp-post') as HTMLSelectElement,
+  refsec: $('exp-refsec') as HTMLInputElement, ma: $('exp-ma') as HTMLInputElement, calibrated: $('exp-calibrated') as HTMLInputElement,
+  start: $('exp-start') as HTMLButtonElement, abort: $('exp-abort') as HTMLButtonElement, next: $('exp-next') as HTMLButtonElement, reset: $('exp-reset') as HTMLButtonElement,
+};
+const STALL_FAIL_MS = 2000; // no motion frame for this long = continuous failure (shorter gaps are temporary frame loss: warning only)
+let expCfg: ProtocolConfig = { ...EXPERIMENT_DEFAULTS, ...settings.exp.cfg };
+let expSession = new ExperimentSession('', '', 0);
+let manualSnap: { offset: number; enabled: boolean; mode: ModMode; gain: number; content: ParticipantContent } | null = null;
+let trialBusy = false; // starting, running or closing
+let expNotice = '';
+const SESSION_KEY = (p: string, s: string) => `avatar-motion-lab/experiment-session/v1/${p}|${s}`;
+const LOOK_KEY = (p: string, s: string) => `avatar-motion-lab/experiment-look/v1/${p}|${s}`;
+
+function expMsg(msg: string, kind: 'bad' | 'ok' | '' = 'bad'): void {
+  const el = $('exp-msg'); el.hidden = !msg; el.textContent = msg; el.className = `hint ${kind}`; el.style.color = kind === 'ok' ? 'var(--ok)' : kind === 'bad' ? 'var(--bad)' : '';
+}
+
+// ---- configuration <-> UI
+function writeCfg(c: ProtocolConfig): void {
+  X.kind.value = c.kind; X.method.value = c.modMethod; X.gain.value = String(c.gain); X.fwd.value = String(c.forwardOffsetDeg); X.bwd.value = String(c.backwardOffsetDeg);
+  X.pre.value = String(c.preBaselineSec); X.base.value = String(c.baselineSec); X.ramp.value = String(c.rampSec); X.hold.value = String(c.holdSec); X.post.value = String(c.postHoldSec);
+  X.postMode.value = c.postHoldMode; X.refsec.value = String(c.baselineRefSec); X.ma.value = String(c.movingAverageSec);
+}
+function readCfg(): ProtocolConfig {
+  const n = (e: HTMLInputElement) => Number(e.value);
+  return { ...expCfg, kind: X.kind.value as ProtocolConfig['kind'], modMethod: X.method.value as ProtocolConfig['modMethod'], gain: n(X.gain), forwardOffsetDeg: n(X.fwd), backwardOffsetDeg: n(X.bwd),
+    preBaselineSec: n(X.pre), baselineSec: n(X.base), rampSec: n(X.ramp), holdSec: n(X.hold), postHoldSec: n(X.post), postHoldMode: X.postMode.value as ProtocolConfig['postHoldMode'],
+    baselineRefSec: n(X.refsec), movingAverageSec: n(X.ma) };
+}
+function cfgChanged(): void {
+  expCfg = readCfg();
+  settings.exp.cfg = { ...expCfg }; saveSettings();
+  refreshExpUi();
+}
+for (const e of [X.method, X.gain, X.fwd, X.bwd, X.pre, X.base, X.ramp, X.hold, X.post, X.postMode, X.refsec, X.ma]) e.addEventListener('input', cfgChanged);
+X.kind.onchange = () => { // the test preset replaces the durations; the experiment preset restores the specified defaults
+  const keep = { modMethod: expCfg.modMethod, gain: expCfg.gain, postHoldMode: expCfg.postHoldMode };
+  expCfg = { ...(X.kind.value === 'test' ? TEST_DEFAULTS : EXPERIMENT_DEFAULTS), ...keep };
+  writeCfg(expCfg); settings.exp.cfg = { ...expCfg }; saveSettings(); refreshExpUi();
+};
+for (const o of ORDERS.map((_, i) => i)) { const op = document.createElement('option'); op.value = String(o); op.textContent = `${o + 1}. ${orderLabel(o)}`; X.order.appendChild(op); }
+
+// ---- session (condition order, completed / remaining)
+function loadSession(): void {
+  const p = settings.rec.participant.trim(), s = settings.rec.session.trim();
+  let loaded: ExperimentSession | null = null;
+  try { const raw = localStorage.getItem(SESSION_KEY(p, s)); if (raw) loaded = ExperimentSession.fromJSON(JSON.parse(raw)); } catch { /* ignore */ }
+  expSession = loaded ?? new ExperimentSession(p, s, Number(X.order.value) || 0);
+  expSession.participantId = p; expSession.sessionId = s;
+  X.order.value = String(expSession.orderIndex);
+}
+function saveSession(): void {
+  try { localStorage.setItem(SESSION_KEY(expSession.participantId, expSession.sessionId), JSON.stringify(expSession)); } catch { /* ignore */ }
+}
+function ids(): void { X.participant.value = R.participant.value; X.session.value = R.session.value; }
+function idsChanged(src: HTMLInputElement, dst: HTMLInputElement): void { dst.value = src.value; dst.dispatchEvent(new Event('input')); loadSession(); refreshExpUi(); }
+X.participant.addEventListener('input', () => idsChanged(X.participant, R.participant));
+X.session.addEventListener('input', () => idsChanged(X.session, R.session));
+R.participant.addEventListener('input', () => { X.participant.value = R.participant.value; loadSession(); refreshExpUi(); });
+R.session.addEventListener('input', () => { X.session.value = R.session.value; loadSession(); refreshExpUi(); });
+X.order.onchange = () => { if (!expSession.setOrder(Number(X.order.value))) X.order.value = String(expSession.orderIndex); saveSession(); refreshExpUi(); };
+$('exp-order-suggest').onclick = () => { const i = suggestOrderIndex(X.participant.value); if (i !== null && expSession.setOrder(i)) { X.order.value = String(i); saveSession(); refreshExpUi(); } };
+X.next.onclick = () => { expSession.selectNext(); saveSession(); refreshExpUi(); };
+X.reset.onclick = () => {
+  if (trialBusy) return;
+  if (!window.confirm('この参加者・セッションの進行状況（完了した条件）をリセットします。記録済みのデータは削除されません。よろしいですか？')) return;
+  expSession.reset(); saveSession(); try { localStorage.removeItem(LOOK_KEY(expSession.participantId, expSession.sessionId)); } catch { /* ignore */ }
+  expMsg('セッションをリセットしました', 'ok'); refreshExpUi();
+};
+
+// ---- locks (Automated mode owns the modification; a running trial freezes everything that could change the stimulus)
+const MOD_LOCK = ['mod-enabled', 'mod-mode', 'lean-range', 'lean-num', 'lean-reset', 'gain-range', 'bl-seconds', 'bl-start', 'bl-clear'];
+const TRIAL_LOCK = ['pv-content', 'qb-blank', 'pv-bg', 'pv-joint', 'pv-bone', 'pv-joint-scale', 'pv-bone-scale', 'pv-fit', 'pv-hidecursor', 'rec-participant', 'rec-session', 'rec-trial',
+  'rec-condition', 'rec-root', 'exp-mode', 'exp-order', 'exp-order-suggest', 'exp-participant', 'exp-session', 'exp-start', 'exp-next', 'exp-reset', 'exp-cam-default', 'exp-calibrated'];
+const SETTING_IDS = ['exp-kind', 'exp-target', 'exp-method', 'exp-gain', 'exp-fwd', 'exp-bwd', 'exp-d-pre', 'exp-d-base', 'exp-d-ramp', 'exp-d-hold', 'exp-d-post', 'exp-ramp', 'exp-post', 'exp-refsec', 'exp-ma'];
+function applyLocks(): void {
+  const auto = expMode === 'auto';
+  const dis = (id: string, v: boolean) => { const e = document.getElementById(id) as HTMLInputElement | null; if (e) e.disabled = v; };
+  for (const id of MOD_LOCK) dis(id, auto);
+  for (const id of TRIAL_LOCK) dis(id, trialBusy);
+  const frozen = trialBusy || expSession.locked; // protocol settings are fixed for the whole session once a trial has been completed
+  for (const id of SETTING_IDS) dis(id, frozen);
+  dis('exp-order', trialBusy || expSession.locked); dis('exp-order-suggest', trialBusy || expSession.locked);
+  document.querySelectorAll<HTMLInputElement>('#pcam-panel input, #pcam-panel select, #pcam-panel button').forEach((e) => { e.disabled = trialBusy; });
+  X.abort.disabled = !(trial && runner?.running);
+}
+
+// ---- mode switch
+function setMode(m: 'manual' | 'auto'): void {
+  if (trialBusy || m === expMode) { X.mode.value = expMode; return; }
+  const t = pipeline.trunk;
+  if (m === 'auto') {
+    manualSnap = { offset: t.params.offsetDeg, enabled: t.enabled, mode: t.params.mode, gain: t.params.gain, content: pvState.content === 'blank' ? blankPrev : pvState.content };
+    expMode = 'auto';
+    t.setOffsetExact(0); t.enabled = false; t.clearBaseline();
+    setContent('blank', 'protocol');
+    if (!settings.exp.cameraInit) { settings.exp.cameraInit = true; saveSettings(); applyExperimentCamera(); }
+    loadSession();
+  } else {
+    expMode = 'manual';
+    if (manualSnap) { t.params.mode = manualSnap.mode; t.params.gain = manualSnap.gain; t.setOffsetExact(manualSnap.offset); t.enabled = manualSnap.enabled; }
+    setContent(manualSnap?.content ?? 'modified', 'protocol');
+    motionPanel.refresh();
+  }
+  dirty = true; X.mode.value = expMode; refreshExpUi();
+  logEvent('auto', 'experiment_mode_changed', expMode === 'auto' ? 'Automated Experiment Mode' : 'Manual Mode', expMode);
+}
+X.mode.onchange = () => setMode(X.mode.value as 'manual' | 'auto');
+
+/** Default experiment camera: Fixed View, subject's right side (a side view shows the trunk lean best). */
+function applyExperimentCamera(): void {
+  participantRig.advanceTo(epochNow());
+  participantRig.setMode('fixed'); participantRig.setAzimuth(90);
+  const sel = $('pcam-mode') as HTMLSelectElement; sel.value = 'fixed'; sel.dispatchEvent(new Event('change'));
+  participantRig.setAzimuth(90); pushParticipantCamera();
+}
+$('exp-cam-default').onclick = () => applyExperimentCamera();
+
+// ---- session consistency: camera + appearance are captured at the first trial and restored for the others
+interface Look { cam: { mode: string; distance: number; elevation: number; lookAt: number; speed: number; direction: string; azimuth: number }; style: typeof pvState.style }
+const captureLook = (): Look => ({ cam: { mode: participantRig.mode, distance: participantRig.distance, elevation: participantRig.elevationDeg, lookAt: participantRig.lookAtHeight,
+  speed: participantRig.speedDegPerSec, direction: participantRig.direction, azimuth: participantRig.azimuthDeg }, style: { ...pvState.style } });
+function sessionLook(): { restored: boolean; look: Look } {
+  const key = LOOK_KEY(expSession.participantId, expSession.sessionId);
+  let saved: Look | null = null;
+  try { const raw = localStorage.getItem(key); if (raw) saved = JSON.parse(raw) as Look; } catch { /* ignore */ }
+  if (!saved) { const l = captureLook(); try { localStorage.setItem(key, JSON.stringify(l)); } catch { /* ignore */ } return { restored: false, look: l }; }
+  const cur = JSON.stringify(captureLook().cam) + JSON.stringify(pvState.style);
+  participantRig.advanceTo(epochNow());
+  participantRig.setMode(saved.cam.mode as 'auto' | 'fixed'); participantRig.setDistance(saved.cam.distance); participantRig.setElevation(saved.cam.elevation); participantRig.setLookAt(saved.cam.lookAt);
+  participantRig.setSpeed(saved.cam.speed); participantRig.direction = saved.cam.direction as 'cw' | 'ccw';
+  if (saved.cam.mode === 'fixed') participantRig.setAzimuth(saved.cam.azimuth);
+  Object.assign(pvState.style, saved.style);
+  pvEl.bg.value = pvState.style.background; pvEl.joint.value = pvState.style.jointColor; pvEl.bone.value = pvState.style.boneColor; pvEl.js.value = String(pvState.style.jointScale); pvEl.bs.value = String(pvState.style.boneScale);
+  ($('pcam-mode') as HTMLSelectElement).value = participantRig.mode; ($('pcam-dir') as HTMLSelectElement).value = participantRig.direction; ($('pcam-speed') as HTMLInputElement).value = String(participantRig.speedDegPerSec);
+  pushParticipantState(); pushParticipantCamera();
+  const changed = cur !== JSON.stringify(captureLook().cam) + JSON.stringify(pvState.style);
+  return { restored: changed, look: saved };
+}
+
+// ---- trial context
+interface TrialCtx {
+  attempt: AttemptRecord; cond: ConditionId; cfg: ProtocolConfig; target: number; t0Perf: number; t0Epoch: number;
+  windows: ReturnType<typeof analysisWindows>; preRefMs: [number, number]; baseRefMs: [number, number];
+  preRef: WindowMean; baseRef: WindowMean; preMon: WindowMean; baseMon: WindowMean; maO: MovingAverage; maM: MovingAverage; hist: History;
+  lastO: number | null; lastM: number | null; lastT: number | null; maxGapMs: number; frames: number;
+  cmd: { to: ParticipantContent; epoch: number } | null;
+  hide: { scheduledMs: number; cmdEpoch: number; pending: boolean; renderedEpoch: number | null; warned: boolean } | null;
+  show: { scheduledMs: number; cmdEpoch: number; pending: boolean; renderedEpoch: number | null } | null;
+  meta: Record<string, unknown>; orbitStart: number | null; closing: boolean; warnings: string[]; look: Look;
+}
+const phaseName = (c: ProtocolConfig, st: ExperimentState) => PHASE_LABELS[st.phase] ?? st.phase;
+const expCtxAt = (epochMs: number) => {
+  const c = trial; if (!c) return null;
+  const st = evaluate(c.cfg, c.cond, epochMs - c.t0Epoch);
+  return { phase: String(st.phase), conditionId: c.cond, targetOffsetDeg: c.target, appliedOffsetDeg: st.modEnabled ? st.offsetDeg : 0, avatarVisible: pvState.content !== 'blank', actualMs: epochMs - c.t0Epoch };
+};
+
+/** Apply the commanded state: modification and Participant View content change TOGETHER (before the frame is processed or published). */
+function applyExpState(st: ExperimentState): void {
+  const t = pipeline.trunk;
+  t.setOffsetExact(st.offsetDeg);
+  t.enabled = st.modEnabled;
+  if (st.display !== pvState.content) {
+    if (trial) trial.cmd = { to: st.display, epoch: epochNow() };
+    setContent(st.display, 'protocol'); // pushes the state to the Participant View BEFORE the next pose is published
+  }
+}
+
+function onProtocolEvent(ev: ProtocolEvent): void {
+  const c = trial; if (!c) return;
+  const st = ev.state;
+  const applied = st.modEnabled ? st.offsetDeg : 0;
+  recorder.addEvent({
+    source: 'auto', type: ev.type, label: ev.type, value: ev.reason ?? '',
+    details: { scheduled_trial_ms: ev.scheduledMs, actual_trial_ms: ev.actualMs, phase: ev.phase, condition: c.cond, post_hold_mode: c.cfg.postHoldMode, protocol_kind: c.cfg.kind,
+      ...(ev.type === 'AVATAR_HIDE' || ev.type === 'AVATAR_SHOW' ? { command_epoch_ms: c.cmd?.epoch ?? epochNow(), note: 'command issued; the render confirmation is a separate event' } : {}) },
+    exp: { scheduledMs: ev.scheduledMs, actualMs: ev.actualMs, phase: ev.phase, conditionId: c.cond, targetOffsetDeg: c.target, appliedOffsetDeg: applied, avatarVisible: st.avatarVisible },
+  });
+  switch (ev.type) {
+    case 'AVATAR_HIDE': c.hide = { scheduledMs: ev.scheduledMs ?? 0, cmdEpoch: c.cmd?.epoch ?? epochNow(), pending: true, renderedEpoch: null, warned: false }; break;
+    case 'AVATAR_SHOW':
+      c.show = { scheduledMs: ev.scheduledMs ?? 0, cmdEpoch: c.cmd?.epoch ?? epochNow(), pending: true, renderedEpoch: null };
+      if (participantRig.mode === 'auto') { // same orbit start angle / direction / speed in every trial
+        participantRig.advanceTo(epochNow()); participantRig.setAzimuth(settings.exp.orbitStartDeg); participantRig.paused = false; c.orbitStart = settings.exp.orbitStartDeg; pushParticipantCamera();
+      }
+      break;
+    case 'BASELINE_REFERENCE_START': pipeline.trunk.startBaseline(Math.round(c.baseRefMs[1] - c.baseRefMs[0]), performance.now()); break;
+  }
+}
+
+/** Participant View render reports: confirm when the hidden / shown state was actually drawn (browser render time, not display time). */
+function confirmRenders(rows: { epochMs: number; skeletonVisible: boolean }[]): void {
+  const c = trial; if (!c) return;
+  for (const r of rows) {
+    if (c.hide?.pending && r.epochMs >= c.hide.cmdEpoch && !r.skeletonVisible) {
+      c.hide.pending = false; c.hide.renderedEpoch = r.epochMs;
+      recorder.addEvent({ source: 'auto', type: 'AVATAR_HIDE_RENDERED', label: 'Participant View rendered the hidden state', epochMs: r.epochMs,
+        details: { command_epoch_ms: c.hide.cmdEpoch, command_to_render_ms: r.epochMs - c.hide.cmdEpoch, note: 'browser render time; not the physical display time' },
+        exp: { scheduledMs: c.hide.scheduledMs, actualMs: r.epochMs - c.t0Epoch, phase: String(postPhase(c.cfg)), conditionId: c.cond, targetOffsetDeg: c.target, appliedOffsetDeg: 0, avatarVisible: false } });
+    }
+    if (c.show?.pending && r.epochMs >= c.show.cmdEpoch && r.skeletonVisible) {
+      c.show.pending = false; c.show.renderedEpoch = r.epochMs;
+      recorder.addEvent({ source: 'auto', type: 'AVATAR_SHOW_RENDERED', label: 'Participant View rendered the avatar', epochMs: r.epochMs,
+        details: { command_epoch_ms: c.show.cmdEpoch, command_to_render_ms: r.epochMs - c.show.cmdEpoch, note: 'browser render time; not the physical display time' },
+        exp: { scheduledMs: c.show.scheduledMs, actualMs: r.epochMs - c.t0Epoch, phase: 'BASELINE', conditionId: c.cond, targetOffsetDeg: c.target, appliedOffsetDeg: 0, avatarVisible: true } });
+    }
+  }
+}
+
+// ---- starting a trial
+const waitFor = async (cond: () => boolean, ms: number): Promise<boolean> => {
+  const end = performance.now() + ms;
+  while (performance.now() < end) { if (cond()) return true; await new Promise((r) => setTimeout(r, 50)); }
+  return cond();
+};
+
+async function startTrial(): Promise<void> {
+  if (trialBusy || expMode !== 'auto') return;
+  expMsg(''); summaryNote = '';
+  const cfg = readCfg(); expCfg = cfg;
+  loadSession(); // the participant / session fields may have changed
+  const errs: string[] = [];
+  trialBusy = true; applyLocks();
+  try {
+    // bring the stimulus into the safe state first (the checks look at it)
+    pipeline.trunk.setOffsetExact(0); pipeline.trunk.enabled = false; setContent('blank', 'protocol');
+    errs.push(...validateConfig(cfg));
+    if (!settings.rec.participant.trim()) errs.push('Participant ID が入力されていません');
+    if (!settings.rec.session.trim()) errs.push('Session ID が入力されていません');
+    if (expSession.finished) errs.push('この参加者の3条件はすべて完了しています（Reset Session で最初から）');
+    if (recorder.state !== 'idle') errs.push('別の記録処理が実行中です（手動記録を停止してください）');
+    if (wsState !== 'open') errs.push('ブリッジに接続されていません');
+    if (!model || !hierarchy) errs.push('骨格データを受信していません');
+    else {
+      if (performance.now() - lastRxMs > 500 || status?.state !== 'receiving') errs.push('Axis Studio からモーションデータを正常に受信していません');
+      if (model.degenerateOffsets) errs.push('骨オフセットが取得できていません（骨格が崩れる可能性）');
+      if (!resolveMetricRig(model.names, model.parents, model.usedPos).ok) errs.push('体幹リグ（Hips/UpLeg/Spine/Neck）を骨格から解決できません');
+    }
+    if (!hubLink.status.connected) errs.push('Participant View が接続されていません（Open Participant View）');
+    else if (!(await waitFor(() => hubLink.status.content === 'blank', 1500))) errs.push('Participant View が Blank Screen になっていません');
+    if (pipeline.trunk.enabled || pipeline.trunk.params.offsetDeg !== 0) errs.push('動作改変が解除されていません');
+    if (!X.calibrated.checked) errs.push('Axis Studio のキャリブレーション完了の確認（チェック）が必要です');
+    if (errs.length) { expMsg('試行を開始できません:\n・' + errs.join('\n・')); trialBusy = false; applyLocks(); return; }
+
+    const att = expSession.beginAttempt()!;
+    const cond = att.condition;
+    const look = sessionLook();
+    const [pre, base, ramp, hold, post] = schedule(cfg);
+    const clampWin = (s: number, e: number): [number, number] => [Math.max(base.startMs, s), e];
+    const baseRef: [number, number] = [Math.max(base.startMs, base.endMs - Math.round(cfg.baselineRefSec * 1000)), base.endMs];
+    const preRef: [number, number] = [Math.max(pre.startMs, pre.endMs - Math.round(cfg.preBaselineRefSec * 1000)), pre.endMs];
+    void clampWin; void ramp; void hold; void post;
+    const windows = analysisWindows(cfg);
+    const target = targetOffset(cfg, cond);
+    const meta = {
+      protocol_version: '2.7', protocol_kind: cfg.kind, is_test_protocol: cfg.kind === 'test', participant_id: settings.rec.participant.trim(), session_id: settings.rec.session.trim(),
+      trial_id: att.trialId, attempt_id: att.attemptId, condition_id: cond, condition_name: CONDITION_NAMES[cond], condition_order: [...expSession.order], condition_order_index: expSession.orderIndex,
+      trial_number: att.trialNumber, target_offset_deg: target, forward_offset_deg: cfg.forwardOffsetDeg, backward_offset_deg: cfg.backwardOffsetDeg, modification_target: cfg.target,
+      modification_mode: cfg.modMethod, gain: cfg.gain, pre_baseline_duration_s: cfg.preBaselineSec, baseline_duration_s: cfg.baselineSec, ramp_duration_s: cfg.rampSec,
+      hold_duration_s: cfg.holdSec, post_hold_duration_s: cfg.postHoldSec, total_planned_duration_s: totalSec(cfg), total_planned_ms: totalMs(cfg), ramp_profile: cfg.rampProfile,
+      post_hold_mode: cfg.postHoldMode, post_hold_phase_name: cfg.postHoldMode === 'blank' ? 'Aftereffect' : 'Recovery',
+      baseline_reference_calculation_window_ms: { start_ms: baseRef[0], end_ms: baseRef[1], basis: 'last baselineRefSec of Baseline' },
+      pre_baseline_reference_calculation_window_ms: { start_ms: preRef[0], end_ms: preRef[1] },
+      analysis_windows: windows.map((w) => ({ id: w.id, label: w.label, phase: w.phase, start_ms: w.startMs, end_ms: w.endMs, truncated: w.truncated, ...(w.hideAnchor ? { hideAnchor: w.hideAnchor } : {}) })),
+      reference_window_ids: { pre_baseline: 'pre_baseline_last_20s', baseline: 'baseline_last_30s' },
+      participant_camera: participantRig.snapshot(), participant_display: { content_default: 'blank/modified by phase', ...pvState.style, fit_to_window: pvState.fitToWindow, hide_cursor: pvState.hideCursor },
+      session_look_restored: look.restored, orbit_start_azimuth_deg: participantRig.mode === 'auto' ? settings.exp.orbitStartDeg : null,
+      moving_average_window_s: cfg.movingAverageSec, stall_abort_ms: STALL_FAIL_MS,
+      trial_status: 'Unfinished', abort_reason: null,
+    };
+    const ctx: TrialCtx = {
+      attempt: att, cond, cfg, target, t0Perf: 0, t0Epoch: 0, windows, preRefMs: preRef, baseRefMs: baseRef,
+      preRef: new WindowMean(preRef[0], preRef[1]), baseRef: new WindowMean(baseRef[0], baseRef[1]), preMon: new WindowMean(preRef[0], preRef[1]), baseMon: new WindowMean(baseRef[0], baseRef[1]),
+      maO: new MovingAverage(cfg.movingAverageSec * 1000), maM: new MovingAverage(cfg.movingAverageSec * 1000), hist: new History(100),
+      lastO: null, lastM: null, lastT: null, maxGapMs: 0, frames: 0, cmd: null, hide: null, show: null, meta, orbitStart: null, closing: false, warnings: [], look: look.look,
+    };
+    const r = await recorder.start({
+      participant: settings.rec.participant.trim(), session: settings.rec.session.trim(), trial: att.trialId, condition: cond, notes: settings.rec.notes, root: settings.rec.root.trim(),
+      names: hierarchy!.names, metadata: { data_source: status?.source ?? lastSource ?? 'unknown', simulated: (status?.source ?? lastSource) === 'simulated', experiment: meta,
+        skeleton: { avatar_name: hierarchy!.avatarName, joint_names: hierarchy!.names, parents: hierarchy!.parents, rest_offset_source: model!.restSource },
+        coordinate_system: { recorded_frame: 'scene frame: right-handed, +Y up, metres', input_up_axis: settings.coords.upAxis, input_handedness: settings.coords.handedness, yaw_correction_deg: settings.coords.yawDeg },
+        camera_at_start: { participant: participantRig.snapshot() }, participant_view_at_start: { content: pvState.content, style: pvState.style, connected: hubLink.status.connected },
+        root_lock: settings.rootLock, bone_length_lock: settings.boneLock, bridge: { version: status?.bridge, config: status?.config } },
+    });
+    if (!r.ok) {
+      expSession.discard(att.trialId);
+      expMsg(`記録を開始できません（試行は開始されていません）: ${r.error ?? ''}`); trialBusy = false; applyLocks(); return;
+    }
+    // ---- the trial clock starts here, after the recording service and the Participant View are ready
+    recNamesKey = hierarchy!.names.join('|'); skeletonChangeLogged = false;
+    void acquireWakeLock();
+    ctx.t0Perf = performance.now(); ctx.t0Epoch = performance.timeOrigin + ctx.t0Perf;
+    trial = ctx;
+    saveSession();
+    const t = pipeline.trunk;
+    t.clearBaseline(); t.params.mode = cfg.modMethod; t.params.gain = cfg.gain; t.setOffsetExact(0); t.enabled = false;
+    lastParams = { ...t.params }; blLast = null; blWasCapturing = false;
+    recorder.eventContext = expCtxAt; recorder.renderContext = (ms) => { const st = trial ? evaluate(trial.cfg, trial.cond, ms - trial.t0Epoch) : null; return { trialElapsedMs: trial ? ms - trial.t0Epoch : null, phase: st && st.phase !== 'IDLE' ? String(st.phase) : '' }; };
+    recorder.addEvent({ source: 'system', type: 'recording_start', label: 'Recording started (trial)', value: att.trialId, details: { experiment: meta } });
+    if (look.restored) recorder.addEvent({ source: 'system', type: 'session_look_restored', label: 'Camera / appearance restored to the first trial of this session' });
+    runner = new TrialRunner(cfg, cond, { apply: applyExpState, emit: onProtocolEvent, finished: (s, why, ms) => { void finishTrial(s, why, ms); } });
+    buildProgress(cfg);
+    runner.start(ctx.t0Perf);
+    refreshExpUi();
+  } catch (e) {
+    expMsg(`試行を開始できません: ${(e as Error).message}`); trialBusy = false; applyLocks();
+  }
+}
+X.start.onclick = () => { void startTrial(); };
+$('exp-noticed').onclick = () => addMarker('Participant Noticed Modification');
+X.abort.onclick = () => { if (runner?.running) runner.abort('experimenter_abort', performance.now()); };
+
+// ---- finishing
+async function finishTrial(status: 'Completed' | 'Aborted' | 'Failed', reason: string, actualMs: number): Promise<void> {
+  const c = trial; if (!c || c.closing) return;
+  c.closing = true;
+  const t = pipeline.trunk;
+  t.setOffsetExact(0); t.enabled = false; t.clearBaseline(); setContent('blank', 'protocol'); // safe state, whatever happened
+  const pre = c.preRef.mean, base = c.baseRef.mean;
+  const exp = {
+    ...c.meta, trial_status: status, abort_reason: status === 'Completed' ? null : reason, actual_trial_duration_ms: actualMs,
+    pre_baseline_reference_value_deg: pre, pre_baseline_reference_value_trunk_forward_lean_deg: c.preMon.mean, pre_baseline_reference_coverage: c.preRef.coverage,
+    baseline_reference_value_deg: base, baseline_reference_value_trunk_forward_lean_deg: c.baseMon.mean, baseline_reference_coverage: c.baseRef.coverage,
+    baseline_reference_used_by_modification_deg: c.cfg.modMethod === 'baseline' ? (pipeline.trunk.baseline?.meanDeg ?? base) : null,
+    reference_value_note: 'deg values are the trunk angle measured by the modifier (pelvis-relative pitch); *_trunk_forward_lean_deg are gravity-referenced',
+    avatar_hide_scheduled_ms: c.hide?.scheduledMs ?? null, avatar_hide_command_trial_ms: c.hide ? c.hide.cmdEpoch - c.t0Epoch : null,
+    avatar_hide_rendered_trial_ms: c.hide?.renderedEpoch != null ? c.hide.renderedEpoch - c.t0Epoch : null,
+    avatar_show_rendered_trial_ms: c.show?.renderedEpoch != null ? c.show.renderedEpoch - c.t0Epoch : null,
+    frames_processed_in_trial: c.frames, max_frame_gap_ms: c.maxGapMs, warnings: c.warnings,
+  };
+  let note = '';
+  if (recorder.recording) {
+    const r = await recorder.stop(`trial_${status.toLowerCase()}`, { trial_status: status, abort_reason: exp.abort_reason, condition_id: c.cond, trial_id: c.attempt.trialId, attempt_id: c.attempt.attemptId, trial_number: c.attempt.trialNumber, experiment: exp });
+    if (!r.ok) note = `（記録の確定に問題: ${r.error ?? ''}）`;
+  } else note = '（記録サービスとの接続が失われているため、メタデータは確定できていません）';
+  expSession.finish(c.attempt.trialId, status, status === 'Completed' ? undefined : reason); saveSession();
+  recorder.eventContext = null; recorder.renderContext = null;
+  void wakeLock?.release(); wakeLock = null;
+  lastTrialText = `${c.attempt.trialId} (${CONDITION_NAMES[c.cond]}): ${status}${status === 'Completed' ? '' : ' – ' + reason}`;
+  trial = null; runner = null; trialBusy = false;
+  expMsg(status === 'Completed' ? `試行完了: ${lastTrialText}${note}\n次の条件は自動では開始されません（休憩・機材確認後に Start Trial）。` : `試行は${status === 'Aborted' ? '中断' : '失敗'}しました: ${reason}${note}\n同じ条件を新しい Attempt として再試行できます。トレッドミルは停止していません。`, status === 'Completed' ? 'ok' : 'bad');
+  refreshExpUi();
+}
+let lastTrialText = '';
+let summaryNote = '';
+
+// ---- per-frame monitoring + watchdog (motion frames and the timer)
+function expMonitorFrame(nowPerf: number): void {
+  const c = trial; if (!c || !runner?.running || !converter) return;
+  const t = nowPerf - c.t0Perf;
+  const o = converter.origMetrics[0], m = converter.modMetrics[0], rel = converter.origMetrics[1];
+  if (c.lastT !== null) c.maxGapMs = Math.max(c.maxGapMs, t - c.lastT);
+  c.lastT = t; c.frames++;
+  c.maO.push(t, o); c.maM.push(t, m);
+  c.preMon.add(t, o); c.baseMon.add(t, o); c.preRef.add(t, rel); c.baseRef.add(t, rel);
+  c.lastO = o; c.lastM = m;
+  const st = runner.last;
+  c.hist.push({ t, orig: o, mod: m, origAvg: c.maO.value, modAvg: c.maM.value, applied: st && st.modEnabled ? st.offsetDeg : 0 });
+}
+function expWatchdog(nowPerf: number): void {
+  const c = trial; if (!c || !runner?.running) return;
+  if (lastRxMs && nowPerf - lastRxMs > STALL_FAIL_MS) runner.fail(`motion capture data stalled for ${(nowPerf - lastRxMs).toFixed(0)} ms (> ${STALL_FAIL_MS} ms)`, nowPerf);
+  else if (status?.state === 'error') runner.fail(`Axis Studio / bridge error: ${status.message}`, nowPerf);
+  else if (!hubLink.status.connected) runner.fail('Participant View disconnected', nowPerf);
+  else if (recorder.error || recorder.bridge?.error) runner.fail(`recording error: ${recorder.error || recorder.bridge?.error}`, nowPerf);
+  else if (recorder.state !== 'recording') runner.fail('recording service is not recording', nowPerf);
+  if (c.hide?.pending && !c.hide.warned && epochNow() - c.hide.cmdEpoch > 2000) {
+    c.hide.warned = true; c.warnings.push('Participant View did not confirm rendering the hidden state within 2 s');
+    recorder.addEvent({ source: 'system', type: 'AVATAR_HIDE_RENDER_UNCONFIRMED', label: 'no render confirmation from the Participant View within 2 s' });
+  }
+}
+function expTick(): void { // timer fallback: keeps phases / display switching alive when no frames arrive
+  const now = performance.now();
+  if (runner?.running) { runner.update(now); expWatchdog(now); }
+  applyLocks();
+}
+setInterval(expTick, 100);
+
+// ---- UI: session state, status, progress bar, charts
+const fmtS = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
+const f1x = (v: number | null | undefined, d = 2) => (v === null || v === undefined || !Number.isFinite(v) ? '-' : v.toFixed(d));
+function refreshExpUi(): void {
+  const auto = expMode === 'auto';
+  X.box.hidden = !auto;
+  if (X.participant !== document.activeElement) X.participant.value = settings.rec.participant;
+  if (X.session !== document.activeElement) X.session.value = settings.rec.session;
+  writeCfgIfIdle();
+  const errs = validateConfig(expCfg);
+  $('exp-total').textContent = `Total Trial Duration: ${totalSec(expCfg)} s（${schedule(expCfg).map((s) => PHASE_LABELS[s.id]).join(' → ')}）`;
+  $('exp-post-label').textContent = expCfg.postHoldMode === 'blank' ? 'Aftereffect' : 'Recovery';
+  ($('exp-gain-row') as HTMLElement).hidden = expCfg.modMethod !== 'baseline';
+  $('exp-method-note').textContent = expCfg.modMethod === 'fixed'
+    ? 'Fixed Offset: 出力 = 入力 + offset。目標値 = Ramp/Hold の offset [°]。'
+    : 'Baseline Reference: 出力 = b + gain×(入力−b) + offset。目標値は offset 項 [°]、b = Baseline 終盤の平均、gain = 設定値。Pre-baseline/Baseline/Aftereffect/Recovery と Control 条件では gain に関わらず改変は完全に無効（身体動作を忠実に再現）。';
+  $('exp-settings').querySelectorAll('input').forEach((i) => { (i as HTMLInputElement).classList.toggle('bad', false); });
+  const s = expSession;
+  $('exp-session-state').textContent =
+    `Condition Order: ${orderLabel(s.orderIndex)}${s.locked ? '（固定）' : ''}\n` +
+    `Current Trial: ${s.finished ? '（全条件完了）' : `#${s.trialNumber}`}   Current Condition: ${s.finished ? '-' : `${s.selected} (${CONDITION_NAMES[s.selected]}, ${f1x(targetOffset(expCfg, s.selected), 1)}°)`}\n` +
+    `Completed: ${s.completedConditions.join(', ') || '-'}   Remaining: ${s.remaining.join(', ') || '-'}\n` +
+    `Next Condition: ${s.finished ? '-' : s.following ?? '（これが最後）'}   Attempts: ${s.attempts.length}` +
+    (s.attempts.some((a) => a.status !== 'Completed' && a.status !== 'Running') ? `（中断/失敗 ${s.attempts.filter((a) => a.status === 'Aborted' || a.status === 'Failed').length}）` : '');
+  X.start.disabled = trialBusy || s.finished || errs.length > 0 || !auto;
+  X.start.title = errs.join('\n');
+  X.next.disabled = trialBusy || s.following === null;
+  buildProgress(trial?.cfg ?? expCfg);
+  applyLocks();
+}
+let writtenCfgOnce = false;
+function writeCfgIfIdle(): void { if (!writtenCfgOnce) { writtenCfgOnce = true; writeCfg(expCfg); } }
+
+let progressKey = '';
+function buildProgress(cfg: ProtocolConfig): void {
+  const key = JSON.stringify(schedule(cfg));
+  if (key === progressKey) return;
+  progressKey = key;
+  const bar = $('exp-progress'); bar.innerHTML = '';
+  const total = totalMs(cfg);
+  for (const sp of schedule(cfg)) {
+    const d = document.createElement('div');
+    d.className = `seg ${sp.id === 'RAMP' ? 'ramp' : sp.avatarVisible ? 'shown' : 'hidden-av'}`;
+    d.style.width = `${((sp.endMs - sp.startMs) / total) * 100}%`;
+    d.dataset.start = String(sp.startMs); d.dataset.end = String(sp.endMs);
+    d.title = `${PHASE_LABELS[sp.id]} ${sp.startMs / 1000}–${sp.endMs / 1000} s / avatar ${sp.avatarVisible ? 'visible' : 'hidden'}`;
+    d.innerHTML = `<div class="fill"></div><span>${PHASE_LABELS[sp.id]}</span>`;
+    bar.appendChild(d);
+  }
+}
+
+function paintExperiment(nowPerf: number): void {
+  if (expMode !== 'auto') return;
+  const c = trial;
+  const cfg = c?.cfg ?? expCfg;
+  const total = totalMs(cfg);
+  const el = c && runner?.running ? nowPerf - c.t0Perf : c ? total : 0;
+  const st = c ? evaluate(cfg, c.cond, Math.min(el, total - 1)) : null;
+  const cond = c?.cond ?? expSession.selected;
+  const t = pipeline.trunk;
+  const conn = `${status ? status.state : '-'}（WS ${wsState}）`;
+  $('exp-status').textContent =
+    `Participant ID: ${settings.rec.participant || '-'}   Trial: ${c ? '#' + c.attempt.trialNumber + ' ' + c.attempt.trialId : '-'}\n` +
+    `Condition: ${c ? c.cond : '-'}   Phase: ${st ? PHASE_LABELS[st.phase] : '-'}${c && !runner?.running ? '（終了）' : ''}\n` +
+    `Total: ${fmtS(el)} / ${fmtS(total)}（残り ${fmtS(Math.max(0, total - el))}）\n` +
+    `Phase: ${st ? fmtS(st.phaseElapsedMs) : '-'} / 残り ${st ? fmtS(st.phaseRemainingMs) : '-'}\n` +
+    `Target Offset: ${c ? f1x(c.target, 1) + '°' : f1x(targetOffset(cfg, cond), 1) + '°'}   Applied Offset: ${f1x(t.enabled ? t.params.offsetDeg : 0, 2)}°\n` +
+    `Avatar Visibility: ${pvState.content === 'blank' ? '非表示 (Blank)' : '表示 (' + pvState.content + ')'}   Recording: ${recorder.recording ? 'REC ' + recorder.frames + ' frames（欠損 ' + recorder.seq.missed + '）' : recorder.state}\n` +
+    `Motion Capture: ${conn}${c && c.maxGapMs > 100 ? `   最大フレーム間隔 ${c.maxGapMs.toFixed(0)} ms` : ''}\n` +
+    `Participant View: ${hubLink.status.connected ? '接続中 ' + f1x(hubLink.status.fps, 0) + 'fps' : '未接続'}`;
+  // progress
+  const bar = $('exp-progress');
+  bar.querySelectorAll<HTMLElement>('.seg').forEach((seg) => {
+    const a = Number(seg.dataset.start), b = Number(seg.dataset.end);
+    const f = Math.min(1, Math.max(0, (el - a) / (b - a)));
+    (seg.firstElementChild as HTMLElement).style.width = c ? `${f * 100}%` : '0%';
+    seg.classList.toggle('on', !!c && runner?.running === true && el >= a && el < b);
+  });
+  // monitor
+  if (c) {
+    const maO = c.maO.value, maM = c.maM.value, pm = c.preMon.mean, bm = c.baseMon.mean;
+    $('exp-metrics').textContent =
+      `Original Trunk Forward Lean   瞬間 ${f1x(c.lastO, 1)}°  移動平均(${cfg.movingAverageSec}s) ${f1x(maO, 1)}°\n` +
+      `Modified Trunk Forward Lean   瞬間 ${f1x(c.lastM, 1)}°  移動平均 ${f1x(maM, 1)}°\n` +
+      `Actual Angular Difference     瞬間 ${f1x(c.lastM !== null && c.lastO !== null ? c.lastM - c.lastO : null, 2)}°  （改変後 − 原動作）\n` +
+      `Pre-baseline Mean (最後${cfg.preBaselineRefSec}s)   ${f1x(pm, 1)}°   Baseline Mean (最後${cfg.baselineRefSec}s)   ${f1x(bm, 1)}°\n` +
+      `Change from Pre-baseline      ${f1x(maO !== null && pm !== null ? maO - pm : null, 1)}°   Change from Baseline   ${f1x(maO !== null && bm !== null ? maO - bm : null, 1)}°\n` +
+      `（移動平均はモニタ表示のみ。CSV の計測値は加工されません）`;
+  } else $('exp-metrics').textContent = lastTrialText ? `前回: ${lastTrialText}${summaryNote ? '\n' + summaryNote : ''}` : '';
+  drawProfile(cfg, cond, c ? el : null);
+  drawLean(c);
+}
+
+function sizeCanvas(cv: HTMLCanvasElement): CanvasRenderingContext2D {
+  const w = Math.max(50, Math.floor(cv.clientWidth)), h = Number(cv.getAttribute('height') ?? 110);
+  if (cv.width !== w) cv.width = w;
+  const g = cv.getContext('2d')!;
+  g.clearRect(0, 0, cv.width, h);
+  return g;
+}
+function drawProfile(cfg: ProtocolConfig, cond: ConditionId, el: number | null): void {
+  const cv = $('exp-profile') as HTMLCanvasElement, g = sizeCanvas(cv), W = cv.width, H = Number(cv.getAttribute('height')), L = 30, B = 14, T = 8;
+  const total = totalMs(cfg), tg = targetOffset(cfg, cond), lim = Math.max(2, Math.abs(tg) * 1.3), yv = (v: number) => T + ((lim - v) / (2 * lim)) * (H - T - B), xv = (ms: number) => L + (ms / total) * (W - L - 4);
+  for (const sp of schedule(cfg)) { // avatar visible = tinted band; hidden = grey hatch
+    g.fillStyle = sp.avatarVisible ? 'rgba(56,193,114,.13)' : 'rgba(150,150,150,.20)'; g.fillRect(xv(sp.startMs), T, xv(sp.endMs) - xv(sp.startMs), H - T - B);
+    g.strokeStyle = '#555'; g.setLineDash([3, 3]); g.beginPath(); g.moveTo(xv(sp.startMs), T); g.lineTo(xv(sp.startMs), H - B); g.stroke(); g.setLineDash([]);
+    g.fillStyle = '#8a94a3'; g.font = '9px sans-serif'; g.fillText(`${sp.startMs / 1000}`, xv(sp.startMs) + 1, H - 3);
+    g.fillStyle = sp.avatarVisible ? '#38c172' : '#8a94a3'; g.fillText(sp.avatarVisible ? 'avatar' : 'hidden', xv(sp.startMs) + 2, T + 9);
+  }
+  g.strokeStyle = '#444'; g.beginPath(); g.moveTo(L, yv(0)); g.lineTo(W - 4, yv(0)); g.stroke();
+  g.fillStyle = '#8a94a3'; g.fillText(`${lim.toFixed(0)}°`, 2, T + 8); g.fillText(`${(-lim).toFixed(0)}°`, 2, H - B); g.fillText('0', 14, yv(0) + 3);
+  g.strokeStyle = '#4cc2ff'; g.lineWidth = 1.5; g.beginPath(); // planned profile
+  for (let ms = 0; ms <= total; ms += Math.max(250, total / 400)) { const s = evaluate(cfg, cond, Math.min(ms, total - 1)); const y = yv(s.modEnabled ? s.offsetDeg : 0); ms === 0 ? g.moveTo(xv(ms), y) : g.lineTo(xv(ms), y); }
+  g.stroke();
+  const c = trial;
+  if (c) { g.strokeStyle = '#ff5fa8'; g.beginPath(); c.hist.points.forEach((p, i) => { const x = xv(p.t), y = yv(p.applied); i === 0 ? g.moveTo(x, y) : g.lineTo(x, y); }); g.stroke(); } // applied history
+  if (el !== null) { g.strokeStyle = '#ffe14d'; g.lineWidth = 1; g.beginPath(); g.moveTo(xv(Math.min(el, total)), T); g.lineTo(xv(Math.min(el, total)), H - B); g.stroke(); }
+  g.lineWidth = 1; g.fillStyle = '#4cc2ff'; g.fillText('planned', W - 80, T + 9); g.fillStyle = '#ff5fa8'; g.fillText('applied', W - 40, T + 9);
+}
+function drawLean(c: TrialCtx | null): void {
+  const cv = $('exp-lean') as HTMLCanvasElement, g = sizeCanvas(cv), W = cv.width, H = Number(cv.getAttribute('height')), L = 30, B = 14, T = 8;
+  const cfg = c?.cfg ?? expCfg, total = totalMs(cfg), xv = (ms: number) => L + (ms / total) * (W - L - 4);
+  const pts = c?.hist.points ?? [];
+  let lo = Infinity, hi = -Infinity;
+  for (const p of pts) for (const v of [p.orig, p.mod]) if (Number.isFinite(v)) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+  if (!Number.isFinite(lo)) { lo = -5; hi = 15; }
+  const pad = Math.max(1, (hi - lo) * 0.1); lo -= pad; hi += pad;
+  const yv = (v: number) => T + ((hi - v) / (hi - lo)) * (H - T - B);
+  for (const sp of schedule(cfg)) { g.strokeStyle = '#555'; g.setLineDash([3, 3]); g.beginPath(); g.moveTo(xv(sp.startMs), T); g.lineTo(xv(sp.startMs), H - B); g.stroke(); g.setLineDash([]); if (!sp.avatarVisible) { g.fillStyle = 'rgba(150,150,150,.14)'; g.fillRect(xv(sp.startMs), T, xv(sp.endMs) - xv(sp.startMs), H - T - B); } }
+  g.fillStyle = '#8a94a3'; g.font = '9px sans-serif'; g.fillText(`${hi.toFixed(0)}°`, 2, T + 8); g.fillText(`${lo.toFixed(0)}°`, 2, H - B); g.fillText('trunk forward lean [°]（淡色=瞬間 / 濃色=移動平均）', L + 4, H - 3);
+  const line = (key: 'orig' | 'mod' | 'origAvg' | 'modAvg', color: string, w: number) => {
+    g.strokeStyle = color; g.lineWidth = w; g.beginPath(); let first = true;
+    for (const p of pts) { const v = p[key]; if (v === null || !Number.isFinite(v)) continue; const x = xv(p.t), y = yv(v); if (first) { g.moveTo(x, y); first = false; } else g.lineTo(x, y); }
+    g.stroke();
+  };
+  line('orig', 'rgba(76,194,255,.35)', 1); line('mod', 'rgba(255,95,168,.35)', 1); line('origAvg', '#4cc2ff', 1.8); line('modAvg', '#ff5fa8', 1.8);
+  g.lineWidth = 1;
+}
+
+settings.exp.orbitStartDeg = settings.exp.orbitStartDeg ?? 90;
+ids();
+loadSession();
+refreshExpUi();
+// the experimenter must see the abort button state immediately
+applyLocks();
 
 // ---------------------------------------------------------------- UI: presentation / fullscreen
 const togglePresentation = () => { document.body.classList.toggle('presentation'); requestAnimationFrame(() => sceneView.resize()); };

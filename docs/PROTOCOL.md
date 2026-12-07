@@ -15,6 +15,7 @@ JSON テキストメッセージ。`ws://127.0.0.1:8765`（`bridge/config.defaul
 | `rec_started` | `ok`, `path`（作成した記録フォルダ）または `error`（既に記録中・フォルダ既存＝上書き拒否・空き容量不足など） |
 | `rec_stopped` | `ok`, `path`, `completed`, `rows`（ファイルごとの書き込み行数）, `error` |
 | `rec_opened` | `ok`, `path`, `error` |
+| `rec_summary` | 試行終了後（`metadata.experiment.analysis_windows` がある記録のみ）に別スレッドで `summary.csv` を生成した結果: `ok`, `rows`, `path`/`error`。`metadata.json` に `summary_file` / `summary_rows` / `summary_error` を追記 |
 
 `status` には `recording` が加わります: 記録中は `{active, path, root, files:{名前:{rows,bytes}}, queued_bytes, dropped_rows, error, warnings, free_bytes, elapsed_s, last_write_age_s}`、停止中は `{active:false, root, last_path}`。
 

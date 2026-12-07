@@ -1,4 +1,4 @@
-# Avatar Motion Lab — Phase 1〜2.6: 骨格可視化・動作改変・周回カメラ・データ記録・実験者/被験者ビュー
+# Avatar Motion Lab — Phase 1〜2.7: 骨格可視化・動作改変・周回カメラ・データ記録・実験者/被験者ビュー・自動実験プロトコル
 
 Noitom **Perception Neuron Studio** + **Axis Studio** の IMU モーションキャプチャを、実験用 Windows PC 内だけで（クラウド不使用）ブラウザの Three.js にリアルタイム表示するシステムです。HCI／運動学習の研究用途で、将来的に動作改変・Mixamo アバター表示（Phase 2/3）へ拡張します。
 
@@ -7,6 +7,7 @@ Noitom **Perception Neuron Studio** + **Axis Studio** の IMU モーションキ
 > - **Phase 2（リアルタイム動作改変: 体幹前傾）**: 実装・自動テスト済み。**実機では未確認**（下記「Phase 2」の確認手順）。
 > - **Phase 2.5（Automatic Orbit Camera）**: 実装・自動テスト済み（ヘッドレス Chromium＋シミュレーション）。**実機・実ディスプレイでは未確認**。
 > - **Phase 2.6（データ記録・実験者ビュー／被験者ビュー）**: 実装・自動テスト済み。**実機・拡張ディスプレイ・全画面では未確認**（「Phase 2.6」の確認項目）。
+> - **Phase 2.7（自動実験プロトコル）**: 実装・自動テスト済み。**実機では未確認**（「Phase 2.7」の確認項目）。
 > - Phase 3（Mixamo FBX アバター）: 未着手。
 
 ## 構成
@@ -25,6 +26,7 @@ Perception Neuron Studio ─▶ Axis Studio ─(UDP/TCP BVH Broadcasting)─▶ 
 ```
 bridge/                 Python ブリッジ
   avatar_bridge/        config / protocol / tracker(接続状態) / sources(実機・シミュレーション) / server
+  summary.py            Phase 2.7: 試行終了後の summary.csv（時間重み付き統計）
   recorder.py           Phase 2.6: 記録サービス（CSV 追記・flush/fsync・上書き拒否・異常時の確定）
   tests/                ブリッジのテスト（unittest）
   config.default.json   既定設定（config.local.json で上書き、CLI 引数が最優先）
@@ -33,6 +35,7 @@ src/
   net/                  WebSocket クライアント（自動再接続）
   skeleton/             座標系変換・FK・Root Lock・骨長維持（three 非依存の純粋計算）
   render/               layout（表示モード配置）, SceneView（カメラ/グリッド/視点）, SkeletonView（球+円柱, Instanced）
+  experiment/           Phase 2.7: protocol（試行を時間の純粋関数で記述）, runner（状態機械）, session（条件順序・Attempt）, monitor（時間重み平均）
   record/ analysis/     Phase 2.6: CSV 列構成・記録セッション（ブリッジへ逐次送信）・分析指標（解剖学的角度）
   sync/ participant/    Phase 2.6: ウィンドウ間同期（BroadcastChannel）・被験者ビュー（participant.html）
   camera/               Phase 2.5: rig（周回・固定視点の純粋ロジック）, controller（OrbitControls との排他制御）
@@ -260,7 +263,7 @@ ID に使える文字は英数字と `._-`（それ以外は `_` に置換。パ
 | 提示状態（12） | `pv_connected`, `pv_content`, `pv_skeleton_visible`, `root_lock`, `pv_camera_mode`, `pv_camera_azimuth_deg`, `pv_camera_elevation_deg`, `pv_camera_distance_m`, `pv_lookat_height_m`, `pv_orbit_speed_dps`, `pv_orbit_direction`, `pv_orbit_paused` |
 | 改変（**modified のみ**） | `mod_enabled`, `mod_mode`, `mod_gain`, `mod_baseline_deg`, `mod_trunk_target_offset_deg`, `mod_trunk_target_delta_deg`, `mod_trunk_applied_delta_deg`, `mod_clamped`, `mod_phase`, `mod_ok`, 続けて関節ごとの `<joint>_mod_delta_deg` |
 
-関節名は既存の骨格名を snake_case にしたものです（`Hips`→`hips`、`RightUpLeg`→`right_up_leg`、`Spine1`→`spine1`、`mixamorig:` 接頭辞は除去、衝突時は `_2` を付与）。59 関節なら original は 683 列、modified は 752 列（21 関節のシミュレーションは 265／296 列）。
+関節名は既存の骨格名を snake_case にしたものです（`Hips`→`hips`、`RightUpLeg`→`right_up_leg`、`Spine1`→`spine1`、`mixamorig:` 接頭辞は除去、衝突時は `_2` を付与）。59 関節なら original は 697 列、modified は 766 列（21 関節のシミュレーションは 279／310 列。Phase 2.7 で実験列 14 を追加、下記）。
 
 - `frame_id` = ブリッジが付ける通し番号（`seq`）。**original と modified、記録・両ビューで共通のキー**です。両ファイルは同じ行順・同じ `frame_id`・同じ `timestamp_utc` を持ちます。
 - `timestamp_utc` = ブリッジがフレームを作った時刻（UTC、ISO 8601、ミリ秒）。`received_utc` = ブラウザが受信した時刻。`elapsed_ms` = `timestamp_utc` − 記録開始時刻（ブリッジとブラウザが同一 PC の時計を共有している前提。別 PC だと負値になり得ます）。
@@ -363,6 +366,136 @@ GUI の設定値ではなく**そのフレームに実際に適用された量**
 - 肩・股関節の回旋角は記録していません。肩・股関節の屈曲/外転は上記の射影定義で、姿勢によって不定（空欄）になります。
 - 記録の自動進行（Ramp／Hold／Recovery）は未実装（`mod_phase` 列と時系列で記録できる構造のみ）。
 - 記録中は Experimenter 側の Original/Modified 比較表示や Presentation Mode を操作してもよいですが、被験者ビューの描画に影響しません。ブラウザの更新／閉じる操作は確認ダイアログが出ます。
+
+## Phase 2.7: 自動実験プロトコル（Automated Experiment Mode）
+
+> **状態: 実装・自動テスト済み（シミュレーションデータ＋ヘッドレス Chromium）。実機（Axis Studio ライブ計測・トレッドミル・拡張ディスプレイ）では未確認**（確認項目は本節末尾）。Phase 3（Mixamo FBX）は未着手。
+
+実験者が参加者情報と条件を設定して **Start Trial** を押すだけで、記録開始 → 視覚刺激の提示 → 動作改変 → フェーズ切替 → 記録終了までが自動進行します。既存の動作改変アルゴリズム（Phase 2）は変更せず、そのパラメータ（offset / 有効無効）を**時間で制御**します。右パネル最上部の **Experiment Protocol** で操作します。
+
+### 試行の構成（全条件で同一）
+
+| Phase | 既定 | 経過時間 | アバター（被験者ビュー） | 動作改変 |
+|---|---:|---|---|---|
+| Pre-baseline | 30 s | 0〜30 | **非表示（Blank）** | なし（完全に無効） |
+| Baseline | 60 s | 30〜90 | 表示（Modified 経路・改変 0°） | なし（0°・無効） |
+| Ramp | 30 s | 90〜120 | 表示 | 0° → 目標値へ**線形** |
+| Hold | 60 s | 120〜180 | 表示 | 目標値を維持 |
+| Aftereffect | 60 s | 180〜240 | **非表示（Blank）** | なし（0°・無効） |
+
+合計 240 s（各フェーズ時間から自動計算して表示）。条件（目標オフセットは試行前に変更可、`±30°` 以内）:
+
+| Condition ID | Name | Target Offset |
+|---|---|---:|
+| Control | No Modification | 0° |
+| Forward | Forward Lean | **+10°**（前傾を増やす） |
+| Backward | Backward Lean | **−10°**（前傾を減らす） |
+
+- **Ramp**: `progress = clamp(phaseElapsed / rampDuration, 0, 1)`, `currentOffset = targetOffset × progress`（Forward +10° の 5 s 刻み: 0 / 1.67 / 3.33 / 5.00 / 6.67 / 8.33 / 10.00°。単体テストで確認）。Control は Ramp 中も 0°。offset は**モーションフレームごと**に、その時点の試行経過時間から算出し、**小数のまま**改変処理へ渡します（スライダーの刻み 1° に丸めません。手動スライダーの経路は従来どおり丸め）。
+- **Aftereffect（既定）**: Hold 終了と**同時に**アバターを非表示にし、改変量を 0° に戻して改変を無効化します。**改変なしアバターの再提示ではありません**（0° 条件でも同じタイミングで非表示）。表示状態と改変解除は**1 つの状態更新**として適用され（下記）、改変を解除したアバターが一瞬でも映ることはありません。背景色などは Pre-baseline と Aftereffect で同一（スケルトンのみ非表示）。
+- **Recovery モード（Unmodified Self-Avatar、セッション開始前に選択）**: Hold 終了時に改変を即座に 0° に戻し、改変なしアバターを**表示し続けます**。フェーズ名は Recovery、イベントは `RECOVERY_START/END`（`AVATAR_HIDE` は出しません）。時間設定は両モード共通。選択は GUI・CSV（`post_hold_mode`）・イベント・`metadata.json` に記録され、同一セッション内では変更できません。
+- **Trial 終了**: `TRIAL_END` を記録 → 記録を停止してファイルを閉じ → `metadata.json` を確定 → 改変を 0° に戻す → 被験者ビューを Blank にし、実験者画面に「試行完了」を表示。モーションキャプチャとの接続は維持し、**次の試行は自動では開始しません**。
+
+### 動作改変方式と「目標値」の意味（Modification Mode）
+
+同一セッションの 3 条件では同じ方式を使います（セッションで 1 回でも完了した後は固定）。
+- **Fixed Offset**: 出力 = 入力 + offset。目標値 = Ramp/Hold の offset [°]。
+- **Baseline Reference**: 出力 = b + gain×(入力 − b) + offset。**目標値は offset 項**で、gain は設定値（既定 1）、基準 b = **Baseline の最後 N 秒（既定 30 s）の入力体幹角の平均**（既存のベースライン取得機能を Baseline 終盤に自動起動。`BASELINE_REFERENCE_START` イベント）。Pre-baseline の基準（最後 20 s の平均）は別に集計し、`metadata.json` に区別して記録します。
+- **忠実な再現の保証**: 改変は **Ramp/Hold で目標値が 0 でないとき（Forward/Backward）だけ有効**にします。Pre-baseline・Baseline・Aftereffect・Recovery、および Control 条件の全フェーズでは改変を完全に無効化するため、gain や基準姿勢の設定にかかわらず身体動作は忠実に再現されます（Control も同じ Modified Motion 経路を通り、実質的な改変量だけが 0）。CSV の `modification_enabled` / `applied_offset_deg` / `actual_angular_difference_deg` で確認できます。
+
+### 操作方法（実験者）
+
+1. **Mode** を *Automated Experiment Mode* にする（起動時は常に Manual）。被験者ビューを Blank・改変 OFF にし、被験者カメラを **Fixed View・Right 90°（側面）** に初期化します（初回のみ。以後は「実験用カメラ既定（側面）」ボタンで再適用。Manual Mode の既定は変更しません）。
+2. Participant ID（匿名ID）・Session ID・**Condition Order**（6 通りのプルダウン。「IDから割当」は ID 末尾の番号で 6 通りを循環）を設定。Protocol settings（折りたたみ）で、実験用／テスト用、Modification Mode、Forward/Backward Offset、各フェーズ時間、Aftereffect/Recovery Mode、Ramp Profile（Linear）、Baseline 基準区間、移動平均幅を設定。Notes は Recording Control の欄。被験者カメラは Participant Camera Control で設定します。
+3. Participant View を開き、Axis Studio のキャリブレーション完了を確認して **「キャリブレーション完了を確認した」** にチェック（MocapApi からは観測できないため人手の確認です）。
+4. **Start Trial**。条件を満たさないと開始せず、理由を一覧で表示します（モーションデータ受信中／Participant View 接続中かつ Blank／Participant ID／条件・時間設定が有効／記録先に書込み可能／別の記録中でない／体幹リグ解決可／改変解除済み／キャリブレーション確認）。Baseline 中に取る基準は開始の必須条件ではありません。記録サービスと被験者ビューの準備が整ってから**試行時刻 0 を確定**して Pre-baseline を開始します。
+5. 進行中の表示: Participant ID／Trial／Condition／Phase／全体の経過・残り／フェーズの経過・残り／Target Offset／Applied Offset／Avatar Visibility／Recording／Motion Capture 接続／Participant View 接続、**5 フェーズのプログレスバー**（幅は時間に比例）、**改変量グラフ**（計画プロファイル・実適用の履歴・現在時刻線・フェーズ境界・アバター表示区間＝緑／非表示区間＝灰）、**体幹前傾の時系列**（瞬間値＝淡色、移動平均＝濃色）、リアルタイム指標（Original／Modified Trunk Forward Lean、Actual Angular Difference、Pre-baseline／Baseline 平均、それらからの変化）。**移動平均はモニタ表示のみ**で、CSV の計測値は加工しません（幅は設定可、既定 3 s）。実験者用の比較ビュー（Original/Modified/Side-by-Side/Overlay）は全フェーズで動作します。
+6. **Abort Trial**（試行中は常に押せます）: プロトコル停止・改変 0°/無効・被験者ビュー Blank・`TRIAL_ABORTED`・それまでの CSV 保存・メタデータに中断理由。**トレッドミルは止まりません**（本システムはトレッドミルを制御しません。参加者の安全のため、別途停止操作が必要です）。
+7. **Next Condition**: 次の未実施条件を選択（スキップした条件は未実施のまま）。完了した試行の後は次の条件が自動で選択されますが、**開始はしません**。**Reset Session**: この参加者・セッションの進行状況を初期化（確認ダイアログあり。記録済みデータは消えません）。**参加者が改変に気づいた**／イベントマーカー（クイックバー）は試行中も使えます。
+
+**ロック**: 試行中は、動作改変スライダー／モード／対象、実験条件・順序、各フェーズ時間、Aftereffect/Recovery Mode、被験者カメラ、被験者スケルトンの外観、被験者ビューの表示切替、手動の記録開始・停止がロックされます。実験者側プレビューのカメラ、イベントマーカー、Abort は使えます。Automated Mode 中は（試行外でも）手動の改変スライダーはロックされ、Manual に戻すと従来の値・操作が復帰します。完了した試行があるセッションでは、順序とプロトコル設定は固定されます（Reset Session で解除）。
+
+### 条件順序と試行管理
+
+- 6 通り: ①C→F→B ②C→B→F ③F→C→B ④F→B→C ⑤B→C→F ⑥B→F→C。現在の参加者について Condition Order／Current Trial／Current Condition／Completed／Remaining／Next Condition を表示。
+- **Trial ID** = `T{試行番号}_{条件}_A{Attempt番号}`（例 `T02_Forward_A01`）。中断・失敗した試行は完了扱いにならず**同じ条件が選択されたまま**、再試行は新しい Attempt（`A02`）・新しい Trial ID・新しい記録フォルダになり、以前のデータは上書きされません。進行状況は参加者×セッションごとにこのブラウザ（localStorage）に保存されます。
+- **セッション内の統一**: 被験者カメラと外観は、最初の試行の設定を保存し、以降の試行で復元します（復元したときは `session_look_restored` イベント）。Auto Orbit を使う場合は、アバター表示開始（Baseline 開始）時に周回開始角を初期化（既定 90°、方向・速度は設定どおり）し、試行間で一致させます。
+
+### 制御方式（時間制御・同期）
+
+- プロトコルは**独立モジュール**（`src/experiment/`）です。`protocol.ts` は試行経過時間 t の**純粋関数**（フェーズ・offset・有効/無効・表示内容・イベント予定を一括で返す）、`runner.ts` が状態機械（IDLE→PRE_BASELINE→BASELINE→RAMP→HOLD→AFTEREFFECT/RECOVERY→COMPLETED、各状態から ABORTED／FAILED）、`session.ts` が条件順序・試行番号、`monitor.ts` が時間重み付き平均・移動平均です。実時間を待たずに、フレーム時刻だけで全試行を再現するテストがあります。
+- 時計は **`performance.now()`（単調増加）**。試行開始時刻 t0 からの**累積時間**で全境界を決めるため、タイマーや描画 FPS の誤差は蓄積しません。評価は (1) **モーションフレームごと（WebSocket 受信イベント）** と (2) 100 ms の保険タイマーで行い、**`requestAnimationFrame` に依存しません**（実験者ウィンドウが背景でも進行。シミュレーションで描画ループを 1 Hz に間引いた状態でも試行が正常完了することを確認）。各フレームの改変量は、**そのフレームを処理した時点の試行経過時間**から算出します。
+- **進行の管理主体はブラウザの実験者ウィンドウ**です（要望の「可能な限りバックエンドで一元管理」に対し、動作改変の計算が TypeScript 側にあるため、時間制御もそこに置きました。ブリッジは記録・書込み・`summary.csv` 生成を担当）。そのため、**実験者ウィンドウのページが凍結・破棄されると進行が止まります**（フレームが届かない状態が 2 秒続くと失敗扱い）。
+- **改変と表示状態の同期**: フェーズ切替時は `apply(state)` が **offset・有効/無効・被験者ビューの内容（Blank/Modified）を同じ呼び出しで**設定し、その後に BroadcastChannel で状態（Blank）を送ってから次のポーズを配信します。Hold 終了で `modified, offset=+10°` の最後のフレームの次は `blank` 状態であり、改変解除後のポーズが可視状態で配信されることはありません。検証: 記録した `presentation_frames.csv` で、アバターを描画した行の `displayed_frame_id` が、すべて「アバター表示を指示していた間に処理されたフレーム」であること（違反 0 件）。
+- **時刻の対応**: 試行の t0 は記録サービスの開始確認後に確定します。`trial_elapsed_ms` は実験者ウィンドウの単調時計（フレーム処理時点）、`elapsed_ms`（Phase 2.6）は `timestamp_utc`（ブリッジ生成時刻）−記録開始時刻で、数 ms ずれます。実験者・被験者ウィンドウはどちらも `performance.timeOrigin + performance.now()`（epoch ms）を使い、`presentation_frames.csv` の描画時刻と `events.csv` の時刻を同じ軸で比較できます（同一 PC・同一ブラウザ前提）。
+
+### CSV・メタデータの追加項目
+
+スキーマ版 2（`metadata.json` の `csv_schema_version`）。**既存の列構成は維持**し、`original_motion.csv`／`modified_motion.csv` の提示状態ブロックの直後（modified の改変ブロックの前）に次の 14 列を**両ファイルに**追加しました（Manual 記録では試行に固有の列が空欄）。
+
+| 列 | 内容 |
+|---|---|
+| `condition_id` / `target_offset_deg` | 条件 / その条件の**最終目標**改変量 |
+| `trial_elapsed_ms` / `phase` / `phase_elapsed_ms` / `phase_remaining_ms` | 試行経過時間（フレーム処理時点）/ フェーズ名（`PRE_BASELINE`…）/ フェーズ経過・残り |
+| `applied_offset_deg` | 当該フレームに**実際に適用した改変パラメータ**（無効時 0） |
+| `actual_angular_difference_deg` | 改変前後の**実測の角度差**（`trunk_lean_rel_pelvis_deg` の modified − original。gain 等の影響を含む） |
+| `modification_mode` / `modification_enabled` / `baseline_reference_deg` | 改変方式（fixed/baseline）/ 有効 / **改変に使った**基準角（Baseline Reference のみ） |
+| `avatar_visible` / `participant_display_mode` | **指示された**アバター表示（被験者ビュー）/ `modified`・`blank`。実際の描画は `presentation_frames.csv` |
+| `post_hold_mode` | `blank`（Aftereffect）／`unmodified`（Recovery） |
+
+アバター非表示（Pre-baseline・Aftereffect）でも両 CSV の記録は継続します。**`modified_motion.csv` の動作は、`avatar_visible=0` の間は被験者に提示されていません。**
+
+- `events.csv`: 既存列の後ろに `scheduled_trial_elapsed_ms, actual_trial_elapsed_ms, phase, condition_id, target_offset_deg, applied_offset_deg, avatar_visible` を追加（`frame_id` は直近処理フレーム、`timestamp_utc` と合わせて Event Type・Timestamp・Frame ID・Phase・Condition・Target/Applied Offset・Avatar Visibility を満たします）。手動マーカーにも試行中は同じ文脈が付きます。`applied_offset_deg`・`avatar_visible` は**そのイベントが属する瞬間にプロトコルが指示する値**（END 系イベントは境界の直前の状態）、`details_json` に実際の適用状況。
+- `presentation_frames.csv`: 既存列に `trial_elapsed_ms, phase` を追加（`render_index`＝Presentation Frame ID、`displayed_frame_id`＝Source Motion Frame ID、`render_time_utc`、`skeleton_visible`＝Avatar Visibility、`content`＝Display Mode、`camera_azimuth_deg`/`camera_elevation_deg`＝実際のカメラ角）。Blank 中の描画・切替も行として残ります。
+- `metadata.json`: `experiment`（入れ子）に Protocol Version(`2.7`)、`protocol_kind`/`is_test_protocol`、Participant/Session/Trial/Attempt ID、Condition ID・名・Condition Order、Trial Number、Target Offset、Modification Target/Mode/Gain、各フェーズ時間・Total Planned/Actual Duration、Ramp Profile、Aftereffect/Recovery Mode、**Pre-baseline／Baseline Reference Value**（`pre_baseline_reference_value_deg`＝改変器の体幹角（骨盤基準）の平均、`*_trunk_forward_lean_deg`＝鉛直基準）と **Baseline Reference Calculation Window**、Participant Camera/Display Settings、Analysis Window Definitions、`trial_status`（**Completed／Aborted／Failed**。`Unfinished`＝確定せず終了した場合）、`abort_reason`、アバター非表示の時刻（下記）。主要項目はトップレベルにも出力します。トップレベルの `status`/`completed`/`end_reason` は**ファイルの記録が正常に閉じたか**を表し、実験の結果は `trial_status` で判断してください。
+
+### 自動イベント
+
+既定（Blank）の `events.csv`（時刻は予定。実際の時刻は `actual_trial_elapsed_ms`。時間設定を変えると連動）:
+
+`TRIAL_START`(0) / `PRE_BASELINE_START`(0) / `PRE_BASELINE_END`(30) / `BASELINE_START`(30) / `AVATAR_SHOW`(30) / `BASELINE_END`(90) / `RAMP_START`(90) / `RAMP_END`(120) / `HOLD_START`(120) / `HOLD_END`(180) / `AVATAR_HIDE`(180) / `AFTEREFFECT_START`(180) / `MODIFICATION_RESET`(180) / `AFTEREFFECT_END`(240) / `TRIAL_END`(240)。Recovery では `AVATAR_HIDE` が無く `RECOVERY_START/END`。Baseline Reference モードでは `BASELINE_REFERENCE_START` が加わります。中断／失敗は `TRIAL_ABORTED`／`TRIAL_FAILED`（理由つき）。各イベントは**重複して記録されません**。予定時刻（`scheduled_…`）と実際の発生時刻（`actual_…`）は別列で、フレームが遅れた場合は差が出ます。
+
+**表示・非表示は 3 つの時刻を区別**します: ① 予定（`AVATAR_HIDE` の `scheduled_trial_elapsed_ms`）、② 指示発行（`AVATAR_HIDE` イベントの実際の時刻／`details.command_epoch_ms`）、③ 被験者ビューが非表示状態を**描画した**時刻（`AVATAR_HIDE_RENDERED`。被験者ウィンドウの描画レポートから、③ は報告到着後（≤250 ms）に書かれるため `events.csv` の行順は時刻順と一致しないことがあります）。表示（`AVATAR_SHOW` / `AVATAR_SHOW_RENDERED`）も同様。`metadata.json` にも `avatar_hide_scheduled_ms` / `avatar_hide_command_trial_ms` / `avatar_hide_rendered_trial_ms` を保存。**描画時刻はブラウザが描画を発行した時刻で、物理ディスプレイへの実際の表示時刻（ディスプレイ遅延・垂直同期・合成遅延）を保証しません。** 2 秒以内に描画確認が来なければ `AVATAR_HIDE_RENDER_UNCONFIRMED`。
+
+**手動マーカー**: Phase 2.6 のプリセット・Custom Marker を維持。**「参加者が改変に気づいた」**（`PARTICIPANT_NOTICED_MODIFICATION`）は**実験者が認識・入力した時刻**であり、参加者が実際に気づいた瞬間とは一致しない場合があります。
+
+### 分析区間と `summary.csv`
+
+`metadata.json` の `experiment.analysis_windows` に区間（[開始, 終了) の試行経過時間）を保存します。既定: Pre-baseline Last 20s=10–30／Baseline Last 30s=60–90／Ramp=90–120／Hold Last 30s=150–180／Aftereffect 0–5s=180–185／5–15s=185–195／15–30s=195–210／30–60s=210–240。時間設定を変えると各フェーズに合わせて調整され、**フェーズより長い区間はフェーズ境界で切り詰め（`truncated`）、存在しない区間は作らず、他のフェーズから補いません**。Aftereffect の区間は、被験者ビューが非表示を**描画した時刻**を基準にした版も別行（`anchor=avatar_hide_rendered`）で出力します（Recovery では無し）。
+
+試行終了後（中断・失敗でも）、**ブリッジが別スレッドで** `summary.csv` を生成します（リアルタイム処理には影響せず、元の CSV は加工しません）。列: `window_id, window_label, anchor, phase, start_ms, end_ms, truncated, valid_frame_count, data_coverage, mean/sd_original_trunk_forward_lean_deg, mean_modified_trunk_forward_lean_deg, mean_applied_offset_deg, change_from_pre_baseline_deg, change_from_baseline_deg`。平均は**時間重み付き**（各フレームを次のフレームまで保持。250 ms を超える欠測は補間せず `data_coverage` が下がる）なのでフレーム間隔の不均一に影響されにくく、SD も時間重みです。変化量は Original の体幹前傾（鉛直基準 `trunk_forward_lean_deg`）の「区間平均 − 参照区間（Pre-baseline Last 20s／Baseline Last 30s）の平均」で、残効の検討は Pre-baseline、提示中の追従効果は Baseline を主参照とします。窓の境界で最大 1 フレーム（約 7 ms）分の保持値が隣のフェーズから混入し得ます。統計検定などの本格的な分析は含みません。
+
+### 中断・異常時
+
+重大な障害は**失敗（Failed）**として試行を中断し、改変 0°/Blank に戻して、それまでのデータを保存、メタデータに理由を残します（正常完了にはなりません）。判定: **モーションデータが 2 秒以上途絶**（それより短い欠損は一時的として継続し、欠損は `frames_missed` に記録）／Axis Studio・ブリッジのエラー状態／ブリッジとの切断（ブリッジ側が記録を中断として閉じます）／**Participant View の切断**（ハートビート 3.5 秒途絶）／記録の書き込みエラー。Pause/Resume は未実装で、中断後は新しい試行として最初からやり直します。
+
+### テスト用プロトコル
+
+「Protocol: テスト用 Test（短縮）」は 3/6/3/6/6 s（24 s）の短縮版で、`metadata.json` に `protocol_kind: "test"`・`is_test_protocol: true` が残ります（実験用 `experiment` と明確に区別）。各時間は自由に変更できます。
+
+### Phase 2.7 の動作確認
+
+- 自動テスト: プロトコル 21（境界・Ramp 表の値・Aftereffect/Recovery・イベント予定・分析窓の切り詰め）、実験ロジック 21（状態機械を実時間なしで全周、イベントが 1 回ずつ・予定/実際の区別・遅延フレーム、**表示と改変解除が同一状態で適用され改変解除後のアバターが可視にならないこと**、abort/fail、条件順序 6 通り、Attempt 管理、移動平均・時間重み平均）、CSV（実験列・小数 offset・イベント文脈）、Python の summary 7（時間重み、ギャップ非補間、閾値、参照区間、中断試行）。
+- シミュレーション＋ヘッドレス Chromium（2 ウィンドウ、13 s の短縮プロトコル）: Control／Forward／Backward／Recovery の試行が自動進行し、全フレームで「offset が線形 Ramp／Hold と一致」「実測角度差＝適用量」「`avatar_visible` がフェーズと一致」（違反 0）、改変解除後のアバター描画 0 行、`AVATAR_HIDE` の予定 10000 ms → 指示 10005 ms → 描画 10010 ms、イベント重複なし、`summary.csv` 生成、Abort／Participant View クローズ／モーションデータ停止（2 s）で `Aborted`／`Failed`、同条件の再試行（`A02`）、描画ループを間引いた状態でも完走、3 条件完了後の設定固定・次条件が自動開始されないこと、Manual Mode への復帰。
+
+### Phase 2.7 実機確認（お願いしたい項目）
+
+1. 実機（BVH-Capture）で 240 s の通常プロトコルを 3 条件。`phase`／`applied_offset_deg` の時系列、Ramp の線形性、`avatar_visible` と被験者ビューの実際の見え方（Pre-baseline・Aftereffect で完全に非表示、Hold 終了で改変解除アバターが映らない）。
+2. トレッドミル上の走行中でも、被験者ビューの **Blank⇄アバター切替が視覚的に目立たない**か（背景色の一致、他の視覚変化なし）。
+3. 実機のランニングで `trunk_forward_lean_deg` の移動平均幅（3 s）が適切か、`summary.csv` の値が妥当か。Baseline Reference モードの基準角の取得（Baseline 後半）と、Control/Pre/Aftereffect で改変が完全に 0 であること。
+4. 長時間（3 条件連続）での安定性、実験者ウィンドウを背面にしても進行が止まらないこと（ブラウザ・OS の省電力設定を含む）。Abort の操作性（トレッドミルは別途停止が必要）。
+5. 「失敗」判定のしきい値（データ途絶 2 s、被験者ビューの切断）が実機の運用に合うか。
+
+### 既知の問題・制約（Phase 2.7）
+
+- **実機未確認**。キャリブレーション完了は MocapApi から確認できないため、実験者の確認チェックに依存します。
+- 進行管理は**ブラウザの実験者ウィンドウ**（ブリッジではありません）。ページが凍結・破棄・クラッシュすると進行が止まり、ブリッジ側では記録が「中断（interrupted）」として閉じ、`trial_status` は `Unfinished` のままになります（Failed 扱いで解析してください）。
+- 描画時刻はブラウザ時刻で、物理ディスプレイへの表示時刻は不明。`AVATAR_HIDE_RENDERED` の時刻は被験者ウィンドウの描画レポート経由（最大 250 ms 遅れて書かれる）。
+- 試行時間は 1 フレームの粒度（約 7 ms）で評価されるため、フェーズ境界はフレーム間隔分（数 ms）遅れて適用されます（`scheduled` と `actual` の差として記録）。
+- 条件順序・進行状況・設定は**このブラウザの localStorage** に保存されます（別ブラウザ／プロファイルには引き継がれません）。ブラウザのデータを消去すると進行状況は失われます（記録済みデータは影響なし）。
+- 改変対象は Trunk Forward Lean のみ（他の関節は `MotionModifier` の追加で拡張可）。Ramp Profile は Linear のみ。
+- 被験者ビューの切断を失敗として扱うため、被験者ウィンドウを誤って閉じると試行は失敗になります。
+- 59 関節・150 fps の実機データでのディスク使用量は約 7 GB/時間（Phase 2.6 と同様）。`summary.csv` の生成は、長い試行では数秒かかる場合があります。
 
 ## テスト・ビルド
 

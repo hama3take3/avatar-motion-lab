@@ -82,3 +82,14 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 #quickbar select { width: 190px; margin: 0; } #quickbar button { white-space: nowrap; }
 .sys-title { font-size: 11px; color: var(--muted); margin-bottom: 2px; }
 body.presentation #quickbar { display: none; }
+
+/* Phase 2.7: experiment protocol */
+#exp-progress { display: flex; height: 26px; margin: 6px 0 2px; border: 1px solid var(--line); border-radius: 4px; overflow: hidden; font-size: 10px; }
+#exp-progress .seg { position: relative; display: flex; align-items: center; justify-content: center; border-right: 1px solid #0006; color: #fff; overflow: hidden; white-space: nowrap; }
+#exp-progress .seg .fill { position: absolute; left: 0; top: 0; bottom: 0; background: rgba(255,255,255,.28); }
+#exp-progress .seg span { position: relative; padding: 0 2px; }
+#exp-progress .seg.hidden-av { background: #3a3f48; } #exp-progress .seg.shown { background: #2f6d4a; } #exp-progress .seg.ramp { background: #8a5a00; } #exp-progress .seg.on { outline: 2px solid #ffe14d; outline-offset: -2px; }
+#exp-profile, #exp-lean { width: 100%; background: #10131a; border: 1px solid var(--line); border-radius: 4px; margin-top: 4px; }
+#exp-msg.ok { color: var(--ok); } details summary { cursor: pointer; color: var(--muted); margin: 4px 0; }
+#exp-panel input[type=number] { margin-top: 2px; }
+.lockbanner { color: var(--warn); }

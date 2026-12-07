@@ -18,6 +18,8 @@ export interface ParticipantStatus {
   visibility: 'visible' | 'hidden' | null;
   lastResponseEpochMs: number | null;
   lastFrameId: number | null;
+  /** content the window reports (original / modified / blank) */
+  content: string | null;
   /** answers received less than this long ago count as connected */
   windowCount: number;
 }
@@ -39,7 +41,7 @@ export class HubLink {
   private beats = new Map<string, number>(); // window id -> last response epoch
   private last: Heartbeat | null = null;
   status: ParticipantStatus = { connected: false, id: null, fps: null, width: null, height: null, fullscreen: false, visibility: null,
-    lastResponseEpochMs: null, lastFrameId: null, windowCount: 0 };
+    lastResponseEpochMs: null, lastFrameId: null, content: null, windowCount: 0 };
 
   constructor(private h: HubLinkHandlers, create: (name: string) => ChannelLike = (n) => new BroadcastChannel(n) as unknown as ChannelLike,
     private now: () => number = epochNow) {
@@ -98,7 +100,7 @@ export class HubLink {
     this.status = {
       connected, id: newest, windowCount: this.beats.size,
       fps: lastHb?.fps ?? null, width: lastHb?.width ?? null, height: lastHb?.height ?? null, fullscreen: lastHb?.fullscreen ?? false,
-      visibility: lastHb?.visibility ?? null, lastFrameId: lastHb?.lastFrameId ?? null,
+      visibility: lastHb?.visibility ?? null, lastFrameId: lastHb?.lastFrameId ?? null, content: lastHb?.content ?? null,
       lastResponseEpochMs: connected ? newestAt : this.status.lastResponseEpochMs,
     };
     if (connected !== was) this.h.onConnectionChange(connected, why);
